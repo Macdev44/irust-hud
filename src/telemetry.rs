@@ -153,7 +153,21 @@ fn decode(vars: &HashMap<String, Var>, data: &[u8]) -> Frame {
         rpm: f("RPM"),
         throttle: f("Throttle"),
         brake: f("Brake"),
+        clutch: if vars.contains_key("Clutch") { 1.0 - f("Clutch") } else { 0.0 }, // no iRacing, 0 é o pedal no fundo
         fuel: f("FuelLevel"),
+        fuel_pct: f("FuelLevelPct"),
+        vx: f("VelocityX"),
+        vy: f("VelocityY"),
+        north: f("YawNorth"),
+        incidents: n("PlayerCarTeamIncidentCount"), // o limite vale para a equipe; sozinho é o mesmo número
+        warnings: f("EngineWarnings") as u32,
+        track_temp: f("TrackTempCrew"),
+        air_temp: f("AirTemp"),
+        wetness: n("TrackWetness"),
+        rain: f("Precipitation"),
+        wind: f("WindVel"),
+        wind_from: f("WindDir"),
+        day_time: f("SessionTimeOfDay"),
         spotter: n("CarLeftRight"),
         dist_ahead: f("CarDistAhead"),
         dist_behind: f("CarDistBehind"),
@@ -216,11 +230,16 @@ impl Telemetry {
         self.seen = Instant::now();
         let version = map.int(SESSION_VERSION);
         if map.version != Some(version) {
-            map.version = Some(version);
             map.vars = map.read_vars()?;
+            map.version = Some(version);
             match map.read_session() {
                 Some(s) => self.session = Some(s),
-                None => crate::log("Dados da sessão ilegíveis, mantendo os anteriores"),
+                None => {
+                    crate::log("Dados da sessão ilegíveis, mantendo os anteriores");
+                    if self.session.is_none() {
+                        map.version = None; // sem nenhuma sessão não há o que mostrar: tenta de novo no próximo quadro
+                    }
+                }
             }
         }
         self.session.as_ref()?;
@@ -274,7 +293,10 @@ mod tests {
         put(mem, BUF + 24, &(-0.25f32).to_le_bytes());
         put(mem, BUF + 36, &0.75f32.to_le_bytes());
         put(mem, BUF + 44, &(-1i32).to_le_bytes());
-        (int(BUFS, 7), int(BUFS + 1, BUF as i32), int(BUFS + 4, 6), int(BUFS + 5, 7000));
+        int(BUFS, 7);
+        int(BUFS + 1, BUF as i32);
+        int(BUFS + 4, 6);
+        int(BUFS + 5, 7000);
 
         let mut t = Telemetry { name: TEST_NAME, ..Telemetry::new() };
         let f = t.poll().expect("primeiro quadro");
@@ -287,15 +309,26 @@ mod tests {
         int(BUFS, 8);
         assert_eq!(t.poll().unwrap().delta, Some(-0.25));
 
-        (int(BUFS + 1, i32::MAX), int(BUFS, 9));
+        int(BUFS + 1, i32::MAX);
+        int(BUFS, 9);
         assert!(t.poll().is_none(), "endereço absurdo não é lido");
 
         int(STATUS, 0);
         assert!(t.poll().is_none() && !t.connected() && t.session.is_none(), "jogo fechou");
-        (int(STATUS, 1), int(BUFS, 10), int(BUFS + 1, BUF as i32));
+        int(STATUS, 1);
+        int(BUFS, 10);
+        int(BUFS + 1, BUF as i32);
         session(b"Outro Piloto\n\0"); // sessão nova com o mesmo número de versão
         t.retry = Instant::now();
-        assert!(t.poll().is_some());
+        int(VAR_OFFSET, i32::MAX);
+        assert!(t.poll().is_none(), "a tabela ainda não está pronta");
+        int(VAR_OFFSET, 1000);
+        int(BUFS, 11);
+        put(mem, 3000, b"X"); // o texto da sessão também pode chegar depois
+        assert!(t.poll().is_none(), "sem sessão ainda");
+        put(mem, 3000, b"W");
+        int(BUFS, 12);
+        assert_eq!(t.poll().map(|f| f.me), Some(1), "tenta de novo no quadro seguinte");
         assert_eq!(t.session.as_ref().unwrap().cars[&1].name, "O. Piloto");
         unsafe {
             let _ = (UnmapViewOfFile(view), CloseHandle(file));

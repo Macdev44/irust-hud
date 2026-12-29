@@ -1,268 +1,706 @@
 //! Os blocos do HUD: tamanho, lugar padrão e desenho de cada um. Medidas em pixels, com o bloco começando em (0, 0).
 use crate::{
     gpu::{Align::*, Color, Font, Gpu, Rect, rect},
-    hud::{Hud, TRACE, lap_time, signed},
-    logic::{CAR_M, RADAR_M, Row},
+    hud::{Hud, lap_time, signed},
+    lang,
+    logic::{CAR_M, Frame, Row},
+    options::{get, on},
+    style::*,
 };
+use std::f32::consts::TAU;
 use windows::core::Result;
 
+/// O nome que aparece no Settings está em lang.rs, na mesma ordem; o que se ajusta em cada um, em options.rs.
 pub struct Block {
     pub id: &'static str,
-    pub name: &'static str,
-    pub w: f32,
-    pub h: f32,
-    pub draw: fn(&mut Gpu, &Hud) -> Result<()>,
+    pub on: bool,                // já vem ligado
+    pub glass: bool,             // tem painel de fundo
+    pub size: fn() -> (f32, f32), // muda com as opções
+    pub still: Draw,             // muda devagar: refeito 10 vezes por segundo
+    pub live: Draw,              // muda a cada quadro
 }
+type Draw = fn(&mut Gpu, &Hud) -> Result<()>;
+const NONE: Draw = |_, _| Ok(());
 
-pub const BLOCKS: [Block; 7] = [
-    Block { id: "radar", name: "Radar", w: 150.0, h: 300.0, draw: radar },
-    Block { id: "standings", name: "Classificação", w: 368.0, h: 254.0, draw: standings },
-    Block { id: "delta", name: "Delta", w: 260.0, h: 84.0, draw: delta },
-    Block { id: "times", name: "Tempos", w: 280.0, h: 129.0, draw: times },
-    Block { id: "relative", name: "Relative", w: 340.0, h: 218.0, draw: relative },
-    Block { id: "pedals", name: "Pedais", w: 234.0, h: 112.0, draw: pedals },
-    Block { id: "cluster", name: "Painel", w: 388.0, h: 152.0, draw: cluster },
+pub const BLOCKS: [Block; 13] = [
+    Block { id: "radar", on: true, glass: false, size: || (150.0, 300.0), still: NONE, live: radar },
+    Block { id: "standings", on: true, glass: true, size: standings_size, still: standings, live: NONE },
+    Block { id: "delta", on: true, glass: true, size: delta_size, still: delta_base, live: delta },
+    Block { id: "times", on: true, glass: true, size: times_size, still: times_base, live: times },
+    Block { id: "relative", on: true, glass: true, size: relative_size, still: relative, live: NONE },
+    Block { id: "pedals", on: true, glass: true, size: pedals_size, still: pedals_base, live: pedals },
+    Block { id: "cluster", on: true, glass: true, size: cluster_size, still: cluster_base, live: cluster },
+    Block { id: "map", on: true, glass: false, size: || (240.0, 240.0), still: map, live: NONE },
+    Block { id: "fuel", on: false, glass: true, size: fuel_size, still: fuel, live: NONE },
+    Block { id: "laps", on: false, glass: true, size: laps_size, still: laps, live: NONE },
+    Block { id: "weather", on: false, glass: true, size: weather_size, still: weather, live: NONE },
+    Block { id: "session", on: false, glass: true, size: session_size, still: session, live: NONE },
+    Block { id: "pit", on: true, glass: true, size: pit_size, still: pit, live: NONE },
 ];
+
+pub fn size(i: usize) -> (f32, f32) {
+    (BLOCKS[i].size)()
+}
 
 const GAP: f32 = 24.0;
 pub fn default_place(i: usize, w: f32, h: f32) -> (f32, f32) {
-    let b = &BLOCKS[i];
-    let (center, right, bottom) = ((w - b.w) / 2.0, w - b.w - GAP, h - b.h - GAP);
-    match b.id {
+    let (id, mine) = (BLOCKS[i].id, size(i));
+    let size = |id: &str| BLOCKS.iter().find(|b| b.id == id).map_or((0.0, 0.0), |b| (b.size)());
+    let (center, right, bottom) = ((w - mine.0) / 2.0, w - mine.0 - GAP, h - mine.1 - GAP);
+    let pedals = (w - size("cluster").0 - size("pedals").0 - GAP * 1.5, h - size("pedals").1 - GAP);
+    let (left_2, right_2) = (GAP * 2.0 + size("standings").1, GAP * 2.0 + size("times").1);
+    match id {
         "radar" => (center, h * 0.18),
         "delta" => (center, h * 0.08),
+        "pit" => ((w + size("delta").0) / 2.0 + GAP, h * 0.08),
         "times" => (right, GAP),
+        "map" => (right, right_2),
+        "laps" => (right, right_2 + size("map").1 + GAP),
         "relative" => (GAP, bottom),
-        "pedals" => (w - 388.0 - b.w - GAP * 2.0, bottom),
+        "session" => (GAP, left_2),
+        "weather" => (GAP, left_2 + size("session").1 + GAP),
+        "pedals" => pedals,
+        "fuel" => (pedals.0, pedals.1 - GAP - mine.1),
         "cluster" => (right, bottom),
         _ => (GAP, GAP),
     }
 }
 
-pub const TEXT: Font = Font(15, 500);
-pub const BOLD: Font = Font(15, 700);
-pub const SMALL: Font = Font(13, 500);
-pub const WHITE: Color = (0xffffff, 1.0);
-pub const GOOD: Color = (0x00ff85, 1.0);
-const BAD: Color = (0xff5a4d, 1.0);
-const WARN: Color = (0xffcc31, 1.0);
-const DIM: Color = (0xc4c4c4, 1.0);
-const PANEL: Color = (0x000000, 0.7);
-const DARK: Color = (0x4c4c4c, 1.0);
+// ---------- unidades ----------
+/// O nome da unidade e quanto dela vale 1 m/s.
+fn speed() -> (&'static str, f64) {
+    if on("all.units") { ("mph", 2.236936) } else { ("km/h", 3.6) }
+}
+/// O nome da unidade e quanto dela vale 1 litro.
+fn volume() -> (&'static str, f64) {
+    if on("all.units") { ("gal", 0.264172) } else { ("L", 1.0) }
+}
+fn degrees(c: f64) -> String {
+    if on("all.units") { format!("{:.0} °F", c * 1.8 + 32.0) } else { format!("{c:.0} °C") }
+}
 
 fn good_if(ok: bool) -> Color {
     if ok { GOOD } else { BAD }
 }
 
 // ---------- radar ----------
-/// Só o que é certo: carro com lado confirmado pelo spotter aparece como carro; sem lado, como um traço na distância dele.
+/// Carro, só quem está ao lado, que é quando o spotter diz onde ele está. De quem vem à frente ou atrás não se sabe o
+/// lado: ali fica vermelho, mais forte quanto mais perto.
 fn radar(g: &mut Gpu, hud: &Hud) -> Result<()> {
-    const PX: f32 = 7.0; // pixels por metro
+    const RED: u32 = 0xf02318;
     const LANE: f32 = 26.0;
-    const CAR: Rect = rect(-7.0, -17.5, 14.0, 35.0);
-    const EDGE: Color = (0x000000, 0.55);
-    let r = &hud.radar;
-    if r.left + r.right + r.cars.len() == 0 {
+    let (r, red, px) = (&hud.radar, on("radar.alert"), 7.0); // px: pixels por metro
+    let (cx, cy, w, h) = (75.0, 150.0, 7.0, CAR_M as f32 / 2.0 * px + 1.4); // meu carro: centro e meia medida
+    let ends = [-1.0, 1.0].map(|down| (down, if red && on("radar.ahead") { r.close(-down as f64, get("radar.range") as f64) as f32 } else { 0.0 }));
+    let cars: Vec<_> = r.cars.iter().filter(|c| c.shown > 0.0).map(|c| (cx + c.lane as f32 * LANE, cy - c.d as f32 * px, c.shown as f32)).collect();
+    // Há alguém ao lado, mas não se sabe quem: o vermelho fica ali, sem carro.
+    let unknown = [(r.left, -1), (r.right, 1)].into_iter().filter(|(n, side)| *n > 0 && !r.cars.iter().any(|c| c.beside && c.lane * side > 0));
+    let sides: Vec<_> = cars.iter().copied().chain(unknown.map(|(_, side)| (cx + side as f32 * LANE, cy, 1.0))).filter(|_| red).collect();
+    let most = ends.iter().map(|e| e.1).chain(cars.iter().chain(&sides).map(|c| c.2)).fold(0.0, f32::max);
+    if most == 0.0 {
         return Ok(());
     }
-    let (cx, cy) = (75.0, 150.0);
-    if r.left > 0 {
-        g.glow(rect(cx - 7.0 - 64.0, cy - 64.0, 64.0, 128.0), (cx - 7.0, cy), 64.0, (0xff1414, 0.95))?;
+    for (down, a) in ends {
+        // Larga e baixa: é uma área, não o lugar do carro.
+        g.glow(rect(cx - 58.0, cy + down * (h + 24.0) - 30.0, 116.0, 60.0), (RED, a))?;
     }
-    if r.right > 0 {
-        g.glow(rect(cx + 7.0, cy - 64.0, 64.0, 128.0), (cx + 7.0, cy), 64.0, (0xff1414, 0.95))?;
+    for &(x, y, a) in &sides {
+        // Mais forte quanto mais emparelhado.
+        g.glow(rect(x - 34.0, y - 52.0, 68.0, 104.0), (RED, a * (1.25 - (y - cy).abs() / px / 7.0).clamp(0.55, 1.0)))?;
     }
-    for c in &r.cars {
-        let d = c.d as f32;
-        let alpha = ((RADAR_M as f32 - d.abs()) / 8.0).clamp(0.0, 1.0); // entra e sai aos poucos
-        if c.lane == 0 {
-            // o para-choque dele que está virado para mim
-            let y = cy - d.signum() * (d.abs() - CAR_M as f32 / 2.0) * PX;
-            g.fill(rect(cx - 24.0, y - 3.0, 48.0, 6.0), 3.0, (0, 0.55 * alpha));
-            g.fill(rect(cx - 23.0, y - 2.0, 46.0, 4.0), 2.0, (0xffffff, alpha));
-        } else {
-            let car = rect(cx + c.lane as f32 * LANE + CAR.x, cy - d * PX + CAR.y, CAR.w, CAR.h);
-            g.fill(car, 3.0, (0xffffff, alpha));
-            g.outline(car, 3.0, 1.0, false, (0, EDGE.1 * alpha));
-        }
+    let car = |g: &mut Gpu, x: f32, y: f32, c: u32, a: f32| -> Result<()> {
+        g.fill(rect(x - w - 1.5, y - h - 1.0, w * 2.0 + 3.0, h * 2.0 + 3.5), 5.0, (0, 0.45 * a))?;
+        g.fill(rect(x - w, y - h, w * 2.0, h * 2.0), 3.5, (c, a))
+    };
+    for (x, y, a) in cars {
+        car(g, x, y, WHITE.0, a)?;
     }
-    let me = rect(cx + CAR.x, cy + CAR.y, CAR.w, CAR.h);
-    g.fill(me, 3.0, (0x2fd10a, 1.0));
-    g.outline(me, 3.0, 1.0, false, EDGE);
-    Ok(())
+    car(g, cx, cy, 0x2fd10a, (most * 5.0).min(1.0)) // entra e sai aos poucos
 }
 
 // ---------- tabelas ----------
-const ROW: f32 = 27.5;
-const HEAD: f32 = 25.0;
+const ROW: f32 = 26.0;
 
-type Cell = (String, Color);
+type Cell = (String, Font, Color);
 
-/// Larguras das colunas; a segunda é o nome, alinhada à esquerda.
-fn table(g: &mut Gpu, y: f32, widths: &[f32], head: &[&str], rows: Vec<(bool, Vec<Cell>)>) -> Result<()> {
-    let line = |g: &mut Gpu, y: f32, h: f32, cells: &[Cell], strong: bool, small: bool| -> Result<()> {
-        let mut x = 0.0;
-        for (i, ((text, color), w)) in cells.iter().zip(widths).enumerate() {
-            let font = if small { SMALL } else if strong || i == 0 { BOLD } else { TEXT };
-            g.text(text, rect(x + 6.0, y, w - 12.0, h), font, if i == 1 { Left } else { Right }, *color)?;
-            x += w;
-        }
-        Ok(())
-    };
-    line(g, y, HEAD, &head.iter().map(|h| (h.to_string(), DIM)).collect::<Vec<_>>(), false, true)?;
-    for (i, (me, cells)) in rows.iter().enumerate() {
-        let top = y + HEAD + i as f32 * ROW;
+/// Largura de cada coluna, zero para as desligadas. O nome, na segunda, fica com o que faltar para a largura mínima.
+fn columns(min: f32, all: &[(f32, bool)]) -> Vec<f32> {
+    let mut widths: Vec<f32> = all.iter().map(|(w, on)| if *on { *w } else { 0.0 }).collect();
+    widths[1] += (min - widths.iter().sum::<f32>()).max(0.0);
+    widths
+}
+
+/// Larguras das colunas. A primeira é o número, a segunda fica alinhada à esquerda. A minha linha é a única em relevo.
+fn table(g: &mut Gpu, y: f32, row: f32, widths: &[f32], rows: &[(bool, Vec<Cell>)]) -> Result<()> {
+    let last = widths.iter().rposition(|w| *w > 0.0);
+    for (n, (me, cells)) in rows.iter().enumerate() {
+        let (top, mut x) = (y + n as f32 * row, 0.0);
         if *me {
-            g.fill(rect(0.0, top, widths.iter().sum(), ROW), 0.0, (WARN.0, 0.22));
+            raised(g, rect(5.0, top + 0.5, widths.iter().sum::<f32>() - 10.0, row - 1.0), 4.0)?;
         }
-        line(g, top, ROW, cells, *me, false)?;
+        for (i, (text, font, ink)) in cells.iter().enumerate() {
+            match i {
+                _ if widths[i] == 0.0 => {}
+                0 if *me && !text.is_empty() => tag(g, rect(8.0, top + 3.5, 25.0, row - 7.0), 3.0, text)?,
+                0 => g.text(text, rect(8.0, top, 25.0, row), *font, Center, *ink)?,
+                1 => g.text(text, rect(x + 4.0, top, widths[i] - 8.0, row), *font, Left, *ink)?,
+                _ => g.text(text, rect(x + 4.0, top, widths[i] - if Some(i) == last { 18.0 } else { 8.0 }, row), *font, Right, *ink)?,
+            }
+            x += widths[i];
+        }
     }
     Ok(())
 }
 
-fn position(r: &Row) -> String {
-    if r.pos > 0 { r.pos.to_string() } else { "–".into() }
+/// Letra e cor de uma linha: eu em destaque, quem está no box apagado.
+fn driver(hud: &Hud, r: &Row, (font, ink): (Font, Color)) -> (String, Font, Color) {
+    (r.name.clone(), font, if hud.fastest.has(r.id) { FASTEST } else { ink })
+}
+
+fn voice(r: &Row, ink: Color) -> (Font, Color) {
+    match r {
+        _ if r.me => (BOLD, WHITE),
+        _ if r.pit => (TEXT, FAINT),
+        _ => (TEXT, ink),
+    }
+}
+
+fn position(r: &Row) -> Cell {
+    (if r.pos > 0 { r.pos.to_string() } else { String::new() }, TEXT, if r.pit { FAINT } else { DIM })
+}
+
+fn standings_columns() -> Vec<f32> {
+    columns(356.0, &[(38.0, true), (142.0, true), (32.0, on("standings.gained")), (56.0, on("standings.gap")), (46.0, on("standings.ir")), (88.0, on("standings.time"))])
+}
+fn standings_size() -> (f32, f32) {
+    (standings_columns().iter().sum(), 64.0 + get("standings.shown") * ROW)
 }
 
 fn standings(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (w, widths) = (lang::t(), standings_columns());
+    let width: f32 = widths.iter().sum();
     let rows = hud.standings.iter().map(|r| {
-        let ink = if r.pit { (0x9a9a9a, 1.0) } else { WHITE };
+        let (font, ink) = voice(r, SOFT);
         let gap = match r.gap {
-            _ if r.me => "–".into(),
-            _ if r.laps != 0 => format!("{} V", signed(r.laps as f64, 0)),
-            Some(gap) => signed(gap, 1),
-            None => "–".into(),
+            None => String::new(),
+            Some(gap) if r.laps == 0 => signed(gap, 1),
+            _ => format!("{} L", signed(r.laps as f64, 0)),
         };
         let gain = match r.gain {
-            Some(n) if n != 0 => (signed(n as f64, 0), good_if(n > 0)),
-            n => (n.map_or("–", |_| "0").into(), ink),
+            Some(n) if n != 0 => (signed(n as f64, 0), SMALL, good_if(n > 0)),
+            _ => (String::new(), SMALL, DIM),
         };
-        (r.me, vec![(position(r), ink), (r.name.clone(), ink), gain, (gap, ink), (lap_time(r.time), ink)])
+        (r.me, vec![position(r), driver(hud, r, (font, ink)), gain, (gap, font, ink), (thousands(r.ir as f64), SMALL, if r.pit { FAINT } else { DIM }), (lap_time(r.time), font, ink)])
     });
     let rows: Vec<_> = rows.collect();
-    g.fill(rect(0.0, 0.0, 368.0, 36.0 + HEAD + rows.len() as f32 * ROW), 10.0, PANEL);
-    g.shape(rect(0.0, 0.0, 368.0, 36.0), [10.0, 10.0, 0.0, 0.0], (0, 0.45))?;
-    g.text(&hud.title, rect(10.0, 0.0, 130.0, 36.0), BOLD, Left, WHITE)?;
-    g.text(&hud.progress, rect(130.0, 0.0, 108.0, 36.0), TEXT, Center, WHITE)?;
-    if let Some(f) = hud.flag {
-        g.fill(rect(244.0, 7.0, 114.0, 22.0), 4.0, (f.bg, 1.0));
-        g.text(f.text, rect(244.0, 7.0, 114.0, 22.0), BOLD, Center, (f.fg, 1.0))?;
+    panel(g, rect(0.0, 0.0, width, 58.0 + rows.len() as f32 * ROW + 6.0))?;
+    g.text(&hud.title, rect(14.0, 4.0, 112.0, 32.0), BOLD, Left, WHITE)?;
+    g.text(&hud.progress, rect(126.0, 4.0, width - 254.0, 32.0), TEXT, Center, WHITE)?;
+    match hud.flag {
+        Some(f) => {
+            let r = rect(width - 124.0, 9.0, 112.0, 22.0);
+            g.fill(r, 3.0, (f.bg, 1.0))?;
+            g.text(w.flags[f.kind], rect(r.x + 4.0, r.y, r.w - 8.0, r.h), BOLD, Center, (f.fg, 1.0))?;
+        }
+        None => {
+            let (count, ink) = incidents(hud);
+            g.text(&format!("{count}x"), rect(width - 118.0, 4.0, 104.0, 32.0), TEXT, Right, ink)?;
+        }
     }
-    let last = if hud.race { "Última" } else { "Melhor" };
-    table(g, 36.0, &[36.0, 138.0, 42.0, 62.0, 90.0], &["", "Piloto", "Pos", "Int", last], rows)
+    g.text(w.driver, rect(42.0, 36.0, widths[1] - 8.0, 20.0), SMALL, Left, DIM)?;
+    let last = widths.iter().rposition(|w| *w > 0.0);
+    for (i, name) in [(3, w.gap), (4, "iR"), (5, if hud.race { w.last } else { w.best })] {
+        if widths[i] > 0.0 {
+            let x: f32 = widths[..i].iter().sum();
+            g.text(name, rect(x, 36.0, widths[i] - if Some(i) == last { 14.0 } else { 4.0 }, 20.0), SMALL, Right, DIM)?;
+        }
+    }
+    table(g, 58.0, ROW, &widths, &rows)
+}
+
+/// Meus incidentes contra o limite, e a cor de quem está chegando perto dele.
+fn incidents(hud: &Hud) -> (String, Color) {
+    let (n, limit) = (hud.frame.incidents, hud.incident_limit);
+    match n as f32 / limit.max(1) as f32 {
+        _ if limit <= 0 => (n.to_string(), WHITE),
+        0.8.. => (format!("{n}/{limit}"), BAD),
+        0.5.. => (format!("{n}/{limit}"), WARN),
+        _ => (format!("{n}/{limit}"), WHITE),
+    }
+}
+
+fn relative_columns() -> Vec<f32> {
+    columns(316.0, &[(38.0, true), (158.0, true), (46.0, on("relative.ir")), (82.0, on("relative.last")), (74.0, true)])
+}
+fn relative_size() -> (f32, f32) {
+    (relative_columns().iter().sum(), (get("relative.side") * 2.0 + 1.0) * ROW + 12.0)
 }
 
 fn relative(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (w, widths) = (lang::t(), relative_columns());
     let rows = hud.relative.iter().map(|r| {
-        let ink = match r.laps {
-            _ if r.me => WHITE,
-            _ if r.pit => (0x9a9a9a, 1.0),
-            ..0 => (0x6cc4ff, 1.0),
-            1.. => (0xff7d6e, 1.0),
-            0 => WHITE,
+        let (font, ink) = voice(r, match r.laps { ..0 => LAPPED, 1.. => LAPPING, 0 => SOFT });
+        let gap = match r.gap {
+            _ if r.me => String::new(),
+            _ if r.pit => w.pit.into(),
+            gap => signed(gap.unwrap_or(0.0), 1),
         };
-        let ir = match r.ir { ..=0 => "–".into(), 1..1000 => r.ir.to_string(), _ => format!("{:.1}k", r.ir as f64 / 1000.0) };
-        let gap = if r.pit { "box".into() } else { signed(r.gap.unwrap_or(0.0), 1) };
-        (r.me, vec![(position(r), ink), (r.name.clone(), ink), (ir, ink), (gap, ink)])
+        (r.me, vec![position(r), driver(hud, r, (font, ink)), (thousands(r.ir as f64), SMALL, if r.pit { FAINT } else { DIM }), (lap_time(r.time), font, ink), (gap, font, ink)])
     });
     let rows: Vec<_> = rows.collect();
-    g.fill(rect(0.0, 0.0, 340.0, HEAD + rows.len() as f32 * ROW), 10.0, PANEL);
-    table(g, 0.0, &[36.0, 190.0, 52.0, 62.0], &["", "Relative", "iR", "Gap"], rows)
+    panel(g, rect(0.0, 0.0, widths.iter().sum(), rows.len() as f32 * ROW + 12.0))?;
+    table(g, 6.0, ROW, &widths, &rows)
+}
+
+const LAPPED: Color = (0x7db7ea, 1.0);
+const CLUTCH: Color = LAPPED;
+const LAPPING: Color = (0xf08d82, 1.0);
+
+/// Sem casa decimal a partir de 100, para caber no painel.
+fn short(n: f64) -> String {
+    if n < 100.0 { format!("{n:.1}") } else { format!("{n:.0}") }
+}
+
+fn thousands(n: f64) -> String {
+    match n {
+        ..1.0 => String::new(),
+        ..1000.0 => format!("{n:.0}"),
+        _ => format!("{:.1}k", n / 1000.0),
+    }
+}
+
+fn laps_size() -> (f32, f32) {
+    (if on("laps.incidents") { 256.0 } else { 212.0 }, get("laps.shown") * 24.0 + 12.0)
+}
+
+/// As últimas voltas, com a diferença para a melhor e os incidentes de cada uma.
+fn laps(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (best, n, width) = (hud.frame.best, hud.laps.list.len().min(get("laps.shown") as usize), laps_size().0);
+    if n == 0 {
+        return Ok(()); // sem volta completa, uma caixa vazia só atrapalha
+    }
+    panel(g, rect(0.0, 0.0, width, n as f32 * 24.0 + 12.0))?;
+    let rows = hud.laps.list.iter().take(n).map(|l| {
+        let diff = l.time - best;
+        let mine = best > 0.0 && diff < 0.0005;
+        let gap = if best > 0.0 && !mine { signed(diff, 2) } else { String::new() };
+        let count = if l.incidents > 0 { format!("{}x", l.incidents) } else { String::new() };
+        (false, vec![(l.number.to_string(), TEXT, DIM), (lap_time(l.time), TEXT, if mine { GOOD } else { WHITE }), (gap, TEXT, SOFT), (count, TEXT, WARN)])
+    });
+    table(g, 6.0, 24.0, &columns(width, &[(42.0, true), (90.0, true), (66.0, true), (58.0, on("laps.incidents"))]), &rows.collect::<Vec<_>>())
 }
 
 // ---------- delta e tempos ----------
-fn delta(g: &mut Gpu, hud: &Hud) -> Result<()> {
-    g.fill(rect(0.0, 0.0, 260.0, 84.0), 10.0, PANEL);
-    let (text, ink) = hud.delta.map_or(("–".into(), WHITE), |d| (signed(d, 2), good_if(d <= 0.0)));
-    g.text(&text, rect(14.0, 6.0, 232.0, 34.0), Font(30, 700), Center, ink)?;
-    g.fill(rect(14.0, 45.0, 232.0, 8.0), 4.0, (0x3a3a3a, 1.0));
-    if let Some(d) = hud.delta {
-        let w = (d.abs() as f32).min(1.0) * 116.0; // barra cheia = 1 s
-        g.fill(rect(if d < 0.0 { 130.0 - w } else { 130.0 }, 45.0, w, 8.0), 4.0_f32.min(w / 2.0), ink);
+const BAR: f32 = 30.0;
+const NUMBER: f32 = 36.0;
+
+fn delta_size() -> (f32, f32) {
+    ([280.0, 400.0, 520.0][get("delta.length") as usize], if get("delta.number") == 2.0 { BAR } else { BAR + 4.0 + NUMBER })
+}
+fn delta_bar() -> Rect {
+    rect(0.0, if get("delta.number") == 1.0 { NUMBER + 4.0 } else { 0.0 }, delta_size().0, BAR)
+}
+
+/// A pílula esticada. Por dentro, uma régua de pontinhos que a barra vai cobrindo.
+fn delta_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let r = delta_bar();
+    pill(g, r)?;
+    g.fill(rect(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0), r.h / 2.0 - 4.0, (0, 0.5))?;
+    if hud.delta.is_none() {
+        return g.text(lang::t().wait, rect(r.x + 14.0, r.y, r.w - 28.0, r.h), SMALL, Center, SOFT);
     }
-    g.fill(rect(129.0, 45.0, 2.0, 8.0), 0.0, WHITE);
-    g.text(hud.delta_label, rect(4.0, 58.0, 252.0, 18.0), SMALL, Center, DIM)
+    let (center, half) = (r.w / 2.0, r.w / 2.0 - 14.0);
+    for i in 1..=10 {
+        let x = half * i as f32 / 10.0;
+        let c = (0xffffff, if i % 5 == 0 { 0.5 } else { 0.18 });
+        g.dot(center - x, r.y + r.h / 2.0, 1.4, c)?;
+        g.dot(center + x, r.y + r.h / 2.0, 1.4, c)?;
+    }
+    Ok(())
+}
+
+/// Ganhando, enche de verde para a direita; perdendo, de vermelho para a esquerda. O número acompanha a ponta.
+fn delta(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (Some(d), r) = (hud.delta, delta_bar()) else { return Ok(()) };
+    let (center, full) = (r.w / 2.0, get("delta.full"));
+    let inner = rect(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0);
+    let len = (d.abs() as f32 / full).min(1.0) * inner.w / 2.0;
+    let (from, tip) = if d < 0.0 { (center, center + len) } else { (center - len, center - len) };
+    let face = if d < 0.0 { ((0x62e09c, 1.0), (0x2fae68, 1.0)) } else { ((0xff7d70, 1.0), (0xd93c30, 1.0)) };
+    g.clip(rect(from, r.y, len, r.h), |g| g.fill(inner, inner.h / 2.0, face))?;
+    g.fill(rect(center - 1.0, inner.y, 2.0, inner.h), 0.0, WHITE)?;
+    let above = match get("delta.number") {
+        2.0 => return Ok(()),
+        n => n == 1.0,
+    };
+    let digits = get("delta.decimals");
+    let w = 76.0 + digits * 14.0;
+    let x = (tip - w / 2.0).clamp(0.0, r.w - w);
+    let number = rect(x, if above { 0.0 } else { BAR + 4.0 }, w, NUMBER);
+    pill(g, number)?;
+    g.text(&signed(d, digits as usize), number, Font(21, 700), Center, good_if(d <= 0.0))
 }
 
 fn times(g: &mut Gpu, hud: &Hud) -> Result<()> {
-    g.fill(rect(0.0, 0.0, 280.0, 129.0), 10.0, PANEL);
-    let t = &hud.frame;
-    for (y, h, label, value, font, ink) in [
-        (8.0, 32.0, "Atual", t.current, Font(23, 700), WHITE),
-        (40.0, 24.0, "Última", t.last, TEXT, WHITE),
-        (64.0, 24.0, "Melhor", t.best, BOLD, GOOD),
-    ] {
-        g.text(label, rect(12.0, y, 80.0, h), TEXT, Left, DIM)?;
-        g.text(&lap_time(value), rect(92.0, y, 176.0, h), font, Right, ink)?;
+    g.text(&lap_time(hud.frame.current), rect(14.0, 5.0, 228.0, 38.0), Font(30, 700), Right, WHITE)
+}
+
+/// Onde começam os setores, e o tamanho do bloco com eles.
+fn times_size() -> (f32, f32) {
+    let y = 43.0 + (on("times.last") as i32 + on("times.best") as i32) as f32 * 22.0;
+    (256.0, y + if on("times.sectors") { 39.0 } else { 7.0 })
+}
+
+fn times_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (t, w, (width, height)) = (&hud.frame, lang::t(), times_size());
+    panel(g, rect(0.0, 0.0, width, height))?;
+    let mut y = 43.0;
+    for (id, name, value, ink) in [("times.last", w.last, t.last, WHITE), ("times.best", w.best, t.best, GOOD)] {
+        if on(id) {
+            pair(g, rect(14.0, y, 228.0, 22.0), name, &lap_time(value), TEXT, ink)?;
+            y += 22.0;
+        }
     }
-    let n = hud.sector_count;
-    let w = (256.0 - 5.0 * (n.max(1) - 1) as f32) / n.max(1) as f32;
+    let n = if on("times.sectors") { hud.sector_count } else { 0 };
+    let w = (228.0 - 6.0 * (n.max(1) - 1) as f32) / n.max(1) as f32;
     for i in 0..n {
-        let x = 12.0 + i as f32 * (w + 5.0);
+        let x = 14.0 + i as f32 * (w + 6.0);
         let done = hud.sectors.last.get(&i).filter(|_| i != hud.sectors.idx);
-        let (ink, text) = match done {
-            None if i == hud.sectors.idx => (WARN, format!("S{}", i + 1)),
-            None => ((0x6b6b6b, 1.0), format!("S{}", i + 1)),
-            Some(s) => (good_if(s.diff.is_none_or(|d| d <= 0.0)), s.diff.map_or(format!("{:.1}", s.time), |d| signed(d, 2))),
+        let (ink, text, voice) = match done {
+            None => ((0xffffff, if i == hud.sectors.idx { 0.7 } else { 0.16 }), format!("S{}", i + 1), if i == hud.sectors.idx { WHITE } else { DIM }),
+            Some(s) => (good_if(s.diff.is_none_or(|d| d <= 0.0)), s.diff.map_or(format!("{:.1}", s.time), |d| signed(d, 2)), WHITE),
         };
-        g.fill(rect(x, 94.0, w, 4.0), 0.0, ink);
-        g.text(&text, rect(x, 101.0, w, 18.0), SMALL, Center, WHITE)?;
+        g.fill(rect(x, y + 8.0, w, 3.0), 1.5, ink)?;
+        g.text(&text, rect(x, y + 13.0, w, 20.0), SMALL, Left, voice)?;
     }
     Ok(())
 }
 
 // ---------- pedais e painel ----------
+const GRAPH: Rect = rect(10.0, 10.0, 174.0, 96.0);
+
+/// O que cada barra mostra, a cor e onde ela começa.
+fn pedal_bars(t: &Frame) -> impl Iterator<Item = (f64, Color, f32)> {
+    let x = if on("pedals.graph") { 191.0 } else { 12.0 };
+    let bars = [(t.clutch, CLUTCH), (t.brake, BAD), (t.throttle, GOOD)];
+    bars.into_iter().skip(!on("pedals.clutch") as usize).zip(0..).map(move |((value, ink), i)| (value, ink, x + i as f32 * 17.0))
+}
+fn pedals_size() -> (f32, f32) {
+    (pedal_bars(&Frame::default()).last().map_or(0.0, |(_, _, x)| x + 24.0), 116.0)
+}
+
+fn pedals_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    panel(g, rect(0.0, 0.0, pedals_size().0, 116.0))?;
+    if on("pedals.graph") {
+        well(g, GRAPH, 3.0)?;
+    }
+    pedal_bars(&hud.frame).try_for_each(|(_, _, x)| well(g, rect(x, 10.0, 12.0, 96.0), 3.0))
+}
+
 fn pedals(g: &mut Gpu, hud: &Hud) -> Result<()> {
-    g.fill(rect(0.0, 0.0, 234.0, 112.0), 10.0, PANEL);
-    let line = |pick: fn(&(f32, f32)) -> f32| -> Vec<(f32, f32)> {
-        let from = (TRACE - hud.trace.len()) as f32;
-        hud.trace.iter().enumerate().map(|(i, p)| (10.0 + from + i as f32, 100.0 - pick(p) * 88.0)).collect()
-    };
-    g.polyline(&line(|p| p.0), 2.5, GOOD)?;
-    g.polyline(&line(|p| p.1), 2.5, BAD)?;
-    for (x, value, ink) in [(188.0, hud.frame.brake, BAD), (210.0, hud.frame.throttle, GOOD)] {
-        let h = 92.0 * value.clamp(0.0, 1.0) as f32;
-        g.fill(rect(x, 10.0, 14.0, 92.0), 3.0, (0x333333, 1.0));
-        g.fill(rect(x, 102.0 - h, 14.0, h), 3.0_f32.min(h / 2.0), ink);
+    if on("pedals.graph") {
+        // Tempo maior no mesmo espaço: um ponto a cada tantos quadros, sempre os mesmos, para a linha não tremer.
+        let (every, n) = ((get("pedals.span") / 3.0) as usize, hud.trace.len());
+        for (pick, ink) in [((|p| p.0) as fn(&(f32, f32)) -> f32, GOOD), (|p| p.1, BAD)] {
+            let line: Vec<_> = hud.trace.iter().enumerate()
+                .filter(|(i, _)| (hud.count - n + i).is_multiple_of(every))
+                .map(|(i, p)| (181.0 - (n - 1 - i) as f32 / every as f32, 102.5 - pick(p) * 89.0))
+                .filter(|p| p.0 >= 12.0)
+                .collect();
+            g.polyline(&line, 2.0, ink)?;
+        }
+    }
+    for (value, ink, x) in pedal_bars(&hud.frame) {
+        let h = 96.0 * value.clamp(0.0, 1.0) as f32;
+        bar(g, rect(x, 106.0 - h, 12.0, h), 3.0, ink)?;
+    }
+    Ok(())
+}
+
+const DIAL: (f32, f32) = (58.0, 58.0);
+const RING: f32 = 46.0;
+fn cluster_size() -> (f32, f32) {
+    (if on("cluster.fuel") { 388.0 } else { 252.0 }, 116.0)
+}
+/// Centro e raio de cada luz de troca.
+fn light(i: usize) -> (f32, f32) {
+    let step = (cluster_size().0 - 149.3) / 11.0;
+    (131.0 + i as f32 * step, (step * 0.36).min(5.0))
+}
+/// Sem as luzes, o resto sobe para o meio.
+fn cluster_top() -> f32 {
+    if on("cluster.lights") { 0.0 } else { -10.0 }
+}
+
+fn cluster_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (t, w, Some(shift)) = (&hud.frame, lang::t(), hud.shift) else { return Ok(()) };
+    // Fundo vermelho parado e só as luzes piscando: área grande de vermelho piscando rápido é risco para quem tem fotossensibilidade.
+    let red = shift.flash && on("cluster.red");
+    if red {
+        g.glass = 1.0; // é um aviso: aparece mesmo com o fundo transparente
+    }
+    let face = if red { ((0xc62a20, 0.94), (0xa81d15, 0.94)) } else { FACE };
+    plate(g, rect(0.0, 0.0, cluster_size().0, 116.0), [58.0, RADIUS, RADIUS, 58.0], face)?;
+    g.ring(DIAL, RING, 1.0, 5.0, (0, 0.45))?;
+    g.dot(DIAL.0, DIAL.1 + 1.5, 37.0, (0, 0.4))?;
+    g.dot(DIAL.0, DIAL.1, 37.0, (0x2b2d30, 1.0))?;
+    for (x, r) in (0..12).map(light).filter(|_| on("cluster.lights")) {
+        g.dot(x, 20.0, r, (0, 0.45))?;
+    }
+    let (dim, top) = (if red { WHITE } else { DIM }, cluster_top());
+    g.text(speed().0, rect(127.0, 80.0 + top, 90.0, 20.0), SMALL, Left, dim)?;
+    if !on("cluster.fuel") {
+        return Ok(());
+    }
+
+    let ink = if hud.fuel_laps.is_some_and(|l| l < 2.0) { BAD } else { WHITE };
+    let or_dash = |v: Option<f64>, f: fn(f64) -> String| v.map_or("–".into(), f);
+    let (unit, k) = volume();
+    for (y, name, value, ink) in [
+        (35.0, w.fuel, format!("{} {unit}", short(t.fuel * k)), ink),
+        (58.0, w.laps, or_dash(hud.fuel_laps, short), ink),
+        (81.0, w.finish, or_dash(hud.fuel_margin.map(|m| m * k), |v| signed(v, if v.abs() < 100.0 { 1 } else { 0 })), hud.fuel_margin.map_or(WHITE, |m| good_if(m >= 0.0))),
+    ] {
+        let used = g.write(&value, rect(246.0, y + top, 128.0, 23.0), BOLD, Right, if red { WHITE } else { ink })?;
+        g.text(name, rect(246.0, y + top, 122.0 - used, 23.0), SMALL, Left, dim)?;
     }
     Ok(())
 }
 
 fn cluster(g: &mut Gpu, hud: &Hud) -> Result<()> {
     let (t, Some(shift)) = (&hud.frame, hud.shift) else { return Ok(()) };
-    let rev = match shift.lights { 12.. => (0xff3b30, 1.0), 8.. => WARN, _ => GOOD };
-    // Fundo vermelho parado e só as luzes piscando: área grande de vermelho piscando rápido é risco para quem tem fotossensibilidade.
-    g.shape(rect(0.0, 0.0, 388.0, 120.0), [60.0, 18.0, 0.0, 60.0], if shift.flash { (0xce1010, 0.92) } else { PANEL })?;
-    g.ring((60.0, 60.0), 45.0, 1.0, 8.0, DARK)?;
-    g.ring((60.0, 60.0), 45.0, shift.pct as f32, 8.0, if shift.flash { WHITE } else { rev })?;
+    let rev = match shift.lights { _ if shift.flash => WHITE, 10.. => BAD, 1.. => WARN, _ => WHITE };
+    g.ring(DIAL, RING, shift.pct as f32, 5.0, rev)?;
     let gear = match t.gear { ..0 => "R".into(), 0 => "N".into(), n => n.to_string() };
-    g.text(&gear, rect(8.0, 8.0, 104.0, 104.0), Font(46, 800), Center, WHITE)?;
+    g.text(&gear, rect(8.0, 7.0, 100.0, 100.0), Font(48, 750), Center, WHITE)?;
     let blink = shift.flash && (t.time * 7.0) as i64 % 2 == 0;
-    for i in 0..12 {
-        let ink = match i < shift.lights {
-            false => DARK,
-            true if shift.flash => (0xffffff, if blink { 0.25 } else { 1.0 }),
-            true => rev,
-        };
-        g.dot(136.5 + i as f32 * 20.27, 30.0, 6.5, ink);
+    for i in 0..if blink || !on("cluster.lights") { 0 } else { shift.lights } {
+        let (x, r) = light(i);
+        g.dot(x, 20.0, r, match i { _ if shift.flash => WHITE, 0..6 => GOOD, 6..10 => WARN, _ => BAD })?;
     }
-    let label = if shift.flash { WHITE } else { DIM };
-    for (x, name, value) in [(130.0, "km/h", t.speed * 3.6), (246.0, "rpm", t.rpm)] {
-        g.text(name, rect(x, 45.0, 110.0, 20.0), TEXT, Left, label)?;
-        g.text(&format!("{value:.0}"), rect(x, 64.0, 120.0, 32.0), Font(29, 700), Left, WHITE)?;
-    }
+    g.text(&format!("{:.0}", t.speed * speed().1), rect(125.0, 34.0 + cluster_top(), 112.0, 48.0), Font(42, 700), Left, WHITE)
+}
 
-    let foot = rect(58.0, 120.0, 330.0, 32.0);
-    let low = hud.fuel_laps.is_some_and(|l| l < 2.0);
-    g.shape(foot, [0.0, 0.0, 16.0, 16.0], (0, 0.85))?;
-    let or_dash = |v: Option<f64>, f: fn(f64) -> String| v.map_or("–".into(), f);
-    for (x, w, name, value, ink) in [
-        (72.0, 104.0, "Comb.", format!("{:.1} L", t.fuel), if low { BAD } else { WHITE }),
-        (188.0, 82.0, "Voltas", or_dash(hud.fuel_laps, |v| format!("{v:.1}")), if low { BAD } else { WHITE }),
-        (282.0, 94.0, "Fim", or_dash(hud.fuel_margin, |v| format!("{} L", signed(v, 1))), hud.fuel_margin.map_or(WHITE, |m| good_if(m >= 0.0))),
-    ] {
-        g.text(name, rect(x, 120.0, w, 32.0), SMALL, Left, DIM)?;
-        g.text(&value, rect(x, 120.0, w, 32.0), BOLD, Right, ink)?;
+// ---------- extras ----------
+/// O traçado aparece sozinho depois da primeira volta completa; até lá, um círculo com todos na ordem certa.
+fn map(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    const SIZE: f32 = 212.0;
+    let line = [2.0, 3.0, 5.5][get("map.line") as usize];
+    let zoom: f32 = [0.75, 1.0, 1.4][get("map.cars") as usize];
+    let known = !hud.map.shape.is_empty();
+    let place = |(x, y): (f32, f32)| (120.0 + x * SIZE, 120.0 + y * SIZE);
+    let at = |pct: f64| {
+        let (sin, cos) = (pct as f32 * TAU).sin_cos();
+        place(if known { hud.map.point(pct) } else { (sin * 0.42, -cos * 0.42) })
+    };
+    let road: Vec<_> = if known { hud.map.shape.iter().map(|p| place(*p)).collect() } else { (0..90).map(|i| at(i as f64 / 90.0)).collect() };
+    let pit: Vec<_> = hud.map.pit.iter().map(|p| place(*p)).collect();
+    let thin = 1.0 + line * 0.4;
+    g.lines(&road, true, &[(8.0 + line, (0, 0.22))])?;
+    g.lines(&pit, false, &[(3.0 + thin, (0x141516, 0.9)), (thin, (0xb9bdc2, 1.0))])?;
+    g.lines(&road, true, &[(5.0 + line, (0x141516, 0.9)), (line, (0xe4e6e8, 1.0))])?;
+    // linha de chegada, atravessada na pista
+    let (a, b) = (at(0.998), at(0.002));
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy).max(0.001);
+    let (nx, ny, p) = (-dy / len * 7.0, dx / len * 7.0, at(0.0));
+    for (width, c) in [(5.0, (0x141516, 1.0)), (2.5, WHITE)] {
+        g.line((p.0 - nx, p.1 - ny), (p.0 + nx, p.1 + ny), width, c)?;
+    }
+    for d in hud.dots.iter().filter(|d| d.me || !d.pit || on("map.pit")) {
+        let (x, y) = hud.map.pit_point(d.pct).filter(|_| d.pit).map_or_else(|| at(d.pct), place);
+        if d.me {
+            let r = 10.5 * zoom.max(0.9); // o número precisa caber
+            g.dot(x, y, r + 2.0, (0x141516, 1.0))?;
+            tag(g, rect(x - r, y - r, r * 2.0, r * 2.0), r, &if d.pos > 0 { d.pos.to_string() } else { String::new() })?;
+            continue;
+        }
+        let (c, r) = match d.laps {
+            _ if d.pit => (FAINT, 3.0),
+            ..0 => (LAPPED, 4.5),
+            1.. => (LAPPING, 4.5),
+            0 => ((0xb4b7bb, 1.0), 4.5),
+        };
+        let numbered = on("map.numbers") && d.pos > 0;
+        let r = if numbered { 8.0 * zoom.max(0.9) } else { r * zoom };
+        g.dot(x, y, r + 2.0, (0x141516, 1.0))?;
+        g.dot(x, y, r, c)?;
+        if numbered {
+            g.text(&d.pos.to_string(), rect(x - 12.0, y - 10.0, 24.0, 20.0), Font(11, 700), Center, INK)?;
+        }
+    }
+    if known { Ok(()) } else { g.text(lang::t().map_wait, rect(34.0, 110.0, 172.0, 20.0), SMALL, Center, WHITE) }
+}
+
+fn fuel_size() -> (f32, f32) {
+    (232.0, if on("fuel.table") { 160.0 } else { 78.0 })
+}
+
+fn fuel(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (t, w, (unit, k), (width, height)) = (&hud.frame, lang::t(), volume(), fuel_size());
+    panel(g, rect(0.0, 0.0, width, height))?;
+    let ink = if hud.fuel_laps.is_some_and(|l| l < 2.0) { BAD } else { WHITE };
+    pair(g, rect(14.0, 6.0, 204.0, 30.0), w.fuel, &format!("{:.1} {unit}", t.fuel * k), Font(22, 700), ink)?;
+    well(g, rect(14.0, 38.0, 204.0, 4.0), 2.0)?;
+    bar(g, rect(14.0, 38.0, 204.0 * t.fuel_pct.clamp(0.0, 1.0) as f32, 4.0), 2.0, ink)?;
+    let line = |g: &mut Gpu, y: f32, name: &str, cells: [&str; 2], font: Font, ink: Color| {
+        g.text(name, rect(14.0, y, 92.0, 20.0), SMALL, Left, DIM)?;
+        g.text(cells[0], rect(106.0, y, 58.0, 20.0), font, Right, ink)?;
+        g.text(cells[1], rect(166.0, y, 52.0, 20.0), font, Right, ink)
+    };
+    if on("fuel.table") {
+        line(g, 48.0, "", [w.per_lap[on("all.units") as usize], w.laps], SMALL, DIM)?;
+        for (i, use_) in hud.usage.iter().enumerate() {
+            let [a, b] = use_.filter(|u| *u > 0.0).map_or(["–".into(), "–".into()], |u| [format!("{:.2}", u * k), format!("{:.1}", t.fuel / u)]);
+            line(g, 67.0 + i as f32 * 20.0, w.usage[i], [&a, &b], TEXT, WHITE)?;
+        }
+    }
+    let (name, value, ink) = match hud.fuel_margin.map(|m| m * k) {
+        None => (w.spare, "–".into(), WHITE),
+        Some(m) if m >= 0.0 => (w.spare, format!("{m:.1} {unit}"), GOOD),
+        Some(m) => (w.add, format!("{:.1} {unit}", -m), BAD),
+    };
+    pair(g, rect(14.0, height - 29.0, 204.0, 24.0), name, &value, BOLD, ink)
+}
+
+fn weather_size() -> (f32, f32) {
+    (256.0, if on("weather.wind") { 112.0 } else { 89.0 })
+}
+
+fn weather(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (t, w, (width, height)) = (&hud.frame, lang::t(), weather_size());
+    panel(g, rect(0.0, 0.0, width, height))?;
+    let state = (1..=7).contains(&t.wetness).then(|| w.wetness[t.wetness as usize - 1]);
+    g.text(state.unwrap_or("–"), rect(14.0, 4.0, 136.0, 30.0), BOLD, Left, if t.wetness > 1 { LAPPED } else { WHITE })?;
+    pair(g, rect(150.0, 4.0, 92.0, 30.0), w.rain, &format!("{:.0}%", t.rain * 100.0), TEXT, WHITE)?;
+    let (track, air) = ((w.track, degrees(t.track_temp)), (w.air, degrees(t.air_temp)));
+    if !on("weather.wind") {
+        pair(g, rect(14.0, 36.0, 228.0, 23.0), track.0, &track.1, TEXT, WHITE)?;
+        return pair(g, rect(14.0, 59.0, 228.0, 23.0), air.0, &air.1, TEXT, WHITE);
+    }
+    // Meu carro no meio e a seta para onde o vento sopra, vista de cima com a frente do carro para cima.
+    let (x, y) = (45.0, 71.0);
+    g.dot(x, y, 31.0, (0, 0.45))?;
+    g.fill(rect(x - 4.0, y - 9.0, 8.0, 18.0), 2.5, DIM)?;
+    if t.wind > 0.3 {
+        let (sin, cos) = ((t.wind_from - t.north) as f32).sin_cos();
+        let to = |along: f32, side: f32| (x + along * sin + side * cos, y - along * cos + side * sin);
+        let arrow = [to(13.0, 0.0), to(28.0, 7.0), to(28.0, -7.0)]; // na borda de onde vem, apontando para o carro
+        g.polygon(&arrow, rect(0.0, 0.0, 0.0, 0.0), WHITE)?;
+    }
+    for (i, (name, value)) in [track, air, (w.wind, format!("{:.0} {}", t.wind * speed().1, speed().0))].iter().enumerate() {
+        pair(g, rect(90.0, 36.0 + i as f32 * 23.0, 152.0, 23.0), name, value, TEXT, WHITE)?;
     }
     Ok(())
+}
+
+fn session_size() -> (f32, f32) {
+    (256.0, 81.0 + (on("session.clock") as i32 + on("session.field") as i32) as f32 * 23.5)
+}
+
+fn session(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (t, w, limit, (width, height)) = (&hud.frame, lang::t(), hud.incident_limit, session_size());
+    panel(g, rect(0.0, 0.0, width, height))?;
+    let (count, ink) = incidents(hud);
+    pair(g, rect(14.0, 6.0, 228.0, 30.0), w.incidents, &count, Font(22, 700), ink)?;
+    well(g, rect(14.0, 38.0, 228.0, 4.0), 2.0)?;
+    let part = if limit > 0 { (t.incidents as f32 / limit as f32).clamp(0.0, 1.0) } else { 0.0 };
+    bar(g, rect(14.0, 38.0, 228.0 * part, 4.0), 2.0, ink)?;
+    let day = format!("{:02}:{:02}", (t.day_time / 3600.0) as i32 % 24, (t.day_time / 60.0) as i32 % 60);
+    let lines = [(true, hud.left.clone()), (on("session.clock"), (w.clock, day)), (on("session.field"), (w.field, thousands(hud.field.unwrap_or(0.0))))];
+    for (i, (_, (name, value))) in lines.iter().filter(|l| l.0).enumerate() {
+        pair(g, rect(14.0, 50.0 + i as f32 * 23.5, 228.0, 23.5), name, value, TEXT, WHITE)?;
+    }
+    Ok(())
+}
+
+fn pit_size() -> (f32, f32) {
+    (260.0, if on("pit.limiter") || on("pit.box") { 84.0 } else { 64.0 })
+}
+
+/// Só no pit lane: velocidade contra o limite, limitador e distância até a vaga.
+fn pit(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (t, w, limit) = (&hud.frame, lang::t(), hud.pit_limit);
+    if !t.on_pit && !hud.preview {
+        return Ok(());
+    }
+    let kmh = if t.on_pit { t.speed * 3.6 } else { limit * 0.96 };
+    let ink = good_if(limit <= 0.0 || kmh <= limit + 0.5);
+    let ((width, height), (unit, k)) = (pit_size(), speed());
+    panel(g, rect(0.0, 0.0, width, height))?;
+    g.text(&format!("{:.0}", kmh / 3.6 * k), rect(16.0, 4.0, 90.0, 42.0), Font(36, 700), Left, ink)?;
+    g.text(&if limit > 0.0 { format!("/ {:.0} {unit}", limit / 3.6 * k) } else { unit.into() }, rect(108.0, 10.0, 136.0, 32.0), TEXT, Right, DIM)?;
+    well(g, rect(16.0, 49.0, 228.0, 4.0), 2.0)?;
+    if limit > 0.0 {
+        bar(g, rect(16.0, 49.0, 228.0 * (kmh / limit / 1.25).clamp(0.0, 1.0) as f32, 4.0), 2.0, ink)?;
+        g.fill(rect(16.0 + 228.0 / 1.25 - 1.0, 46.0, 2.0, 10.0), 0.0, WHITE)?;
+    }
+    let limiter = t.warnings & 0x10 != 0;
+    let ahead = if t.on_pit { hud.box_m } else { 120.0 };
+    let used = if on("pit.box") && (0.0..1000.0).contains(&ahead) { g.write(&format!("{} {ahead:.0} m", w.your_box), rect(120.0, 59.0, 124.0, 20.0), SMALL, Right, WHITE)? } else { 0.0 };
+    if !on("pit.limiter") {
+        return Ok(());
+    }
+    g.text(w.limiter[limiter as usize], rect(16.0, 59.0, 222.0 - used, 20.0), SMALL, Left, if limiter { GOOD } else { DIM })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{demo, layout::Layout, options};
+    use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+
+    // Desenha tudo de verdade, em todas as línguas: nada pode falhar nem sair cortado.
+    #[test]
+    fn todo_texto_cabe_em_todas_as_linguas() {
+        let hwnd = unsafe { CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 400, 400, None, None, None, None).unwrap() };
+        let mut gpu = Gpu::new(hwnd, 400, 400).unwrap();
+        let s = demo::session();
+        let base = demo::frame(demo::START);
+        let layout = Layout::load("nao-existe".into());
+        let mut round = 0;
+        // os casos com os textos mais largos: chuva, incidentes, faltando combustível, box, tempo no lugar de voltas
+        let wide = Frame { incidents: 14, rain: 1.0, fuel: 102.4, track_temp: -12.0, wind: 30.0, on_pit: true, time_remain: 86399.0, laps_total: 32767, rpm: 12950.0, speed: 95.0, ..base.clone() };
+        let kinds = ["Race", "Practice", "Warmup", "Offline Testing", "Open Qualify", "Race", "Race"].into_iter().zip(1..);
+        let mut huds: Vec<_> = kinds.map(|(kind, wetness)| {
+            let mut s = s.clone();
+            s.types.insert(0, kind.into());
+            s.fixed_setup = wetness % 2 == 0;
+            (Hud::demo(&s), s, wetness)
+        }).collect();
+        let shape = huds[0].0.map.shape.clone();
+        let mut cut = vec![];
+        for i in 0..lang::LANGS.len() {
+            lang::set(i);
+            for (hud, s, wetness) in &mut huds {
+                for (n, bits) in [0x10000, 0x100000, 0x10, 0x1, 0x8, 0x20, 0x2, 0x4].into_iter().enumerate() {
+                    let f = if n % 2 == 0 { base.clone() } else { wide.clone() };
+                    (0..15).for_each(|_| hud.update(Frame { flags: bits, wetness: *wetness, ..f.clone() }, s));
+                    if n % 3 == 2 {
+                        hud.delta = None;
+                    }
+                    hud.fuel_margin = Some(if n < 4 { -101.5 } else { 101.5 });
+                    hud.map.shape = if n == 3 { vec![] } else { shape.clone() };
+                    let mut result = Ok(());
+                    gpu.frame(false, |g| result = BLOCKS.iter().try_for_each(|b| (b.still)(g, hud).and_then(|_| (b.live)(g, hud))).and_then(|_| crate::paint_editor(g, (400.0, 400.0), (0.0, 0.0), round % (BLOCKS.len() + 2), &layout, (round % 4 > 0).then_some(&*s)))).unwrap();
+                    result.unwrap();
+                    // da próxima vez, outra página do Settings e outro valor em cada opção
+                    round += 1;
+                    for (k, o) in options::OPTS.iter().enumerate() {
+                        for b in BLOCKS.iter().filter(|b| options::list(b.id).any(|x| std::ptr::eq(x, o)) || o.id.starts_with("all.")) {
+                            let values = o.values();
+                            options::set(&o.of(b.id), values[(round / 14 + round + k) % values.len()]);
+                        }
+                    }
+                }
+            }
+            // O Windows do GitHub pode não ter as letras de fora do alfabeto latino, e aí a largura não vale nada.
+            let ours = lang::t().name.is_ascii() || matches!(lang::t().code, "es" | "fr" | "pt");
+            cut.extend(gpu.cut.drain(..).filter(|_| ours || std::env::var_os("CI").is_none()).map(|c| format!("{}: {c}", lang::t().code)));
+        }
+        lang::set(0);
+        cut.sort();
+        cut.dedup();
+        assert!(cut.is_empty(), "não coube: {cut:#?}");
+    }
 }

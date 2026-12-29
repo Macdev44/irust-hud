@@ -1,8 +1,8 @@
 [package]
 name = "hud-iracing"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
-description = "HUD leve para iRacing: radar, classificação, relative, delta, tempos, pedais e combustível"
+description = "Lightweight HUD for iRacing: radar, standings, relative, delta, track map, fuel, pedals and setup finder"
 license = "MIT"
 repository = "https://github.com/Macdev44/hud-iracing"
 

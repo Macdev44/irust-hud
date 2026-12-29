@@ -4,15 +4,22 @@ mod blocks;
 mod demo;
 mod gpu;
 mod hud;
+mod lang;
 mod layout;
 mod logic;
+mod options;
+mod style;
 mod telemetry;
+mod track;
 
-use blocks::{BLOCKS, BOLD, GOOD, TEXT, WHITE};
-use gpu::{Align, Gpu, Rect, rect};
+use blocks::{BLOCKS, Block};
+use gpu::{Align, Font, Gpu, Rect, rect};
 use hud::Hud;
+use lang::LANGS;
 use layout::{Layout, Place};
+use options::Opt;
 use std::{cell::RefCell, collections::HashSet, fs, io::Write, panic, path::PathBuf, sync::Mutex, time::{Duration, Instant}};
+use style::{BOLD, DIM, GOOD, SMALL, SOFT, STEPPER, TEXT, WARN, WHITE};
 use telemetry::Telemetry;
 use windows::{
     Win32::{
@@ -20,13 +27,31 @@ use windows::{
         System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime, Threading::CreateMutexW},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
-    core::{PCWSTR, Result, w},
+    core::{HSTRING, PCWSTR, Result, w},
 };
 
 const TRAY: u32 = WM_APP + 1;
 const HOTKEY: i32 = 1;
-const EDIT_W: f32 = 460.0;
-const EDIT_H: f32 = 216.0;
+const EDIT_W: f32 = 604.0;
+const EDIT_H: f32 = 522.0;
+const SETUP: usize = BLOCKS.len() + 1; // a página dos setups
+
+/// Onde procurar setups. Endereço que acaba em "=" recebe a busca com o carro e a pista; nos outros se escolhe lá.
+struct Site {
+    name: &'static str,
+    url: &'static str,
+    free: bool,
+    paid: bool,
+    team: bool, // feito por uma equipe que assina o que publica; senão, qualquer um publica
+}
+const SITES: [Site; 6] = [
+    Site { name: "VRS", url: "https://vrs.racing/setups", free: true, paid: true, team: true },
+    Site { name: "Majors Garage", url: "https://majorsgarage.com/search", free: true, paid: true, team: true },
+    Site { name: "Coach Dave", url: "https://coachdaveacademy.com/iracing-setups/", free: false, paid: true, team: true },
+    Site { name: "iRacing Forum", url: "https://forums.iracing.com/search?query=", free: true, paid: false, team: false },
+    Site { name: "YouTube", url: "https://www.youtube.com/results?search_query=", free: true, paid: true, team: false },
+    Site { name: "Google", url: "https://www.google.com/search?q=", free: true, paid: true, team: false },
+];
 
 // ---------- arquivos ----------
 /// %APPDATA%\HUD iRacing
@@ -38,6 +63,9 @@ fn data_dir() -> PathBuf {
 
 /// Cada erro uma vez só: o ciclo roda 60 vezes por segundo.
 pub fn log(text: &str) {
+    if cfg!(test) {
+        return; // os testes provocam erros de propósito, e o arquivo é o de quem usa o programa
+    }
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.get_or_insert_default().insert(text.into()) {
@@ -88,14 +116,173 @@ enum Mode {
     Demo,
 }
 
+/// O que se clica no Settings.
 #[derive(Clone, Copy)]
-enum Action {
-    Toggle(usize),
+enum Item {
+    Page(usize), // 0 = geral, depois os blocos na ordem; nos blocos, com a chave de ligar
+    Size,
+    Opt(&'static Opt),
+    When(&'static Opt), // em que sessão o bloco aparece
+    Language(usize),
+    Label(&'static str),
+    Note(&'static str),
+    Fact(usize), // na página dos setups: carro, pista e se o setup é fixo
+    Heads,       // os nomes das colunas dos sites
+    Site(usize),
     Reset,
     Quit,
     Done,
 }
 
+// ---------- Settings ----------
+/// O nome do bloco da página, como as opções o conhecem.
+fn page_id(page: usize) -> &'static str {
+    match page {
+        0 => "all",
+        SETUP => "setup",
+        i => BLOCKS[i - 1].id,
+    }
+}
+
+fn page_name(page: usize) -> &'static str {
+    let words = lang::t();
+    match page {
+        0 => words.general,
+        SETUP => words.setup,
+        i => words.blocks[i - 1],
+    }
+}
+
+/// À esquerda os blocos, à direita o que se ajusta no escolhido. off: quanto o painel foi arrastado.
+fn editor((w, h): (f32, f32), off: (f32, f32), page: usize, playing: bool) -> (Rect, Vec<(Rect, Item)>) {
+    let words = lang::t();
+    let p = rect((w - EDIT_W) / 2.0 + off.0, (h * 0.47).min(h - EDIT_H - 8.0) + off.1, EDIT_W, EDIT_H);
+    let mut items: Vec<_> = (0..=SETUP).map(|i| (rect(p.x + 14.0, p.y + 68.0 + i as f32 * 26.0, 180.0, 25.0), Item::Page(i))).collect();
+    let (x, wide, mut y) = (p.x + 216.0, EDIT_W - 216.0 - 18.0, p.y + 98.0);
+    let mut row = |item, height: f32| {
+        items.push((rect(x, y, wide, height - 2.0), item));
+        y += height;
+    };
+    if page == SETUP {
+        if playing {
+            (0..3).for_each(|i| row(Item::Fact(i), 24.0));
+        } else {
+            words.no_session.iter().for_each(|text| row(Item::Note(text), 20.0));
+        }
+    } else if page > 0 {
+        row(Item::Size, 29.0);
+    }
+    let (when, rest): (Vec<_>, Vec<_>) = options::list(page_id(page)).partition(|o| matches!(o.id, "*.practice" | "*.qualify" | "*.race"));
+    for o in rest {
+        if o.id != "*.background" || BLOCKS[page - 1].glass {
+            row(Item::Opt(o), 29.0);
+        }
+    }
+    let foot = |x: f32, w: f32| rect(p.x + x, p.y + EDIT_H - 48.0, w, 32.0);
+    let ends = [(foot(14.0, 180.0), Item::Quit), (foot(EDIT_W - 198.0, 180.0), Item::Done), (foot(216.0, 180.0), Item::Reset)];
+    if page == SETUP {
+        row(Item::Heads, 20.0);
+        let (price, trusted) = (options::get("setup.price"), options::on("setup.trusted"));
+        let fits = |s: &Site| (price != 1.0 || s.free) && (price != 2.0 || s.paid) && (!trusted || s.team);
+        (0..SITES.len()).filter(|i| fits(&SITES[*i])).for_each(|i| row(Item::Site(i), 29.0));
+        words.legend.iter().for_each(|text| row(Item::Note(text), 18.0));
+        items.extend(&ends[..2]);
+        return (p, items);
+    }
+    row(Item::Label(if page > 0 { words.show_in } else { words.language }), 30.0);
+    let y = y;
+    let cell = |i: usize, columns: usize| {
+        let w = (wide + 6.0) / columns as f32;
+        rect(x + (i % columns) as f32 * w, y + (i / columns) as f32 * 34.0, w - 6.0, 28.0)
+    };
+    items.extend(when.into_iter().enumerate().map(|(i, o)| (cell(i, 3), Item::When(o))));
+    if page == 0 {
+        items.extend((0..LANGS.len()).map(|i| (cell(i, 2), Item::Language(i))));
+    }
+    items.extend(ends);
+    (p, items)
+}
+
+pub fn paint_editor(g: &mut Gpu, screen: (f32, f32), off: (f32, f32), page: usize, layout: &Layout, session: Option<&logic::Session>) -> Result<()> {
+    let ((p, items), words, id) = (editor(screen, off, page, session.is_some()), lang::t(), page_id(page));
+    g.glass = 1.0; // sólido: aqui se lê com calma
+    style::panel(g, p)?;
+    g.fill(rect(p.x + 8.0, p.y + 62.0, 192.0, 402.0), 5.0, (0, 0.28))?;
+    g.text(words.edit, rect(p.x + 18.0, p.y + 10.0, EDIT_W - 36.0, 24.0), BOLD, Align::Left, WHITE)?;
+    g.text(words.hint, rect(p.x + 18.0, p.y + 32.0, EDIT_W - 36.0, 22.0), SMALL, Align::Left, DIM)?;
+    g.text(page_name(page), rect(p.x + 216.0, p.y + 66.0, 300.0, 28.0), Font(20, 700), Align::Left, WHITE)?;
+    for (r, item) in items {
+        let name = |g: &mut Gpu, text: &str, room: f32| g.text(text, rect(r.x, r.y, r.w - room - 8.0, r.h), TEXT, Align::Left, SOFT);
+        match item {
+            Item::Page(i) => {
+                if i == page {
+                    style::raised(g, r, 4.0)?;
+                }
+                let block = (1..SETUP).contains(&i);
+                let on = !block || layout.place(i - 1, screen).visible;
+                let inside = rect(r.x + 9.0, r.y, r.w - 16.0, r.h);
+                g.text(page_name(i), rect(inside.x, r.y, inside.w - if block { 38.0 } else { 0.0 }, r.h), if i == page { BOLD } else { TEXT }, Align::Left, if on { WHITE } else { DIM })?;
+                if block {
+                    style::switch(g, inside, on)?;
+                }
+            }
+            Item::Size => {
+                let scale = layout.place(page - 1, screen).scale;
+                name(g, words.size, STEPPER)?;
+                style::stepper(g, r, &format!("{:.0} %", scale * 100.0), [scale > 0.5, scale < 2.0])?;
+            }
+            Item::Opt(o) if o.is_switch() => {
+                name(g, (o.name)(words), 32.0)?;
+                style::switch(g, r, options::on(&o.of(id)))?;
+            }
+            Item::Opt(o) => {
+                name(g, (o.name)(words), STEPPER)?;
+                style::stepper(g, r, &o.label(id), [-1, 1].map(|by| o.next(id, by).is_some()))?;
+            }
+            Item::Label(text) => g.text(text, rect(r.x, r.y + 4.0, r.w, r.h - 4.0), TEXT, Align::Left, SOFT)?,
+            Item::Note(text) => g.text(text, r, SMALL, Align::Left, DIM)?,
+            Item::Fact(i) => {
+                let Some(s) = session else { continue };
+                let (name, value, c) = match i {
+                    0 => (words.car, s.car.as_str(), WHITE),
+                    1 => (words.track, s.track.as_str(), WHITE),
+                    _ => (words.setup, words.kinds[s.fixed_setup as usize], if s.fixed_setup { WARN } else { GOOD }),
+                };
+                g.text(name, rect(r.x, r.y, 92.0, r.h), TEXT, Align::Left, SOFT)?;
+                g.text(value, rect(r.x + 96.0, r.y, r.w - 96.0, r.h), BOLD, Align::Left, c)?;
+            }
+            Item::Heads => {
+                for (text, cell) in [words.site, words.price, words.trust].into_iter().zip(columns(r)) {
+                    g.text(text, cell, SMALL, Align::Left, DIM)?;
+                }
+            }
+            Item::Site(i) => {
+                let (s, [name, price, trust]) = (&SITES[i], columns(r));
+                style::raised(g, r, 4.0)?;
+                g.text(s.name, name, BOLD, Align::Left, WHITE)?;
+                let (text, c) = match (s.free, s.paid) {
+                    (true, false) => (words.prices[1], GOOD),
+                    (false, _) => (words.prices[2], WARN),
+                    _ => (words.both, SOFT),
+                };
+                g.text(text, price, SMALL, Align::Left, c)?;
+                g.text(words.trusts[s.team as usize], trust, SMALL, Align::Left, if s.team { GOOD } else { SOFT })?;
+            }
+            Item::When(o) => style::key(g, r, (o.name)(words), options::on(&o.of(id)))?,
+            Item::Language(i) => style::key(g, r, LANGS[i].name, i == lang::now())?,
+            Item::Reset => style::key(g, r, if page > 0 { words.restore } else { words.reset }, false)?,
+            Item::Quit => style::key(g, r, words.quit, false)?,
+            Item::Done => style::key(g, r, words.done, true)?,
+        }
+    }
+    Ok(())
+}
+
+fn columns(r: Rect) -> [Rect; 3] {
+    [(10.0, 126.0), (142.0, 126.0), (274.0, r.w - 280.0)].map(|(x, w)| rect(r.x + x, r.y, w, r.h))
+}
+
+// ---------- programa ----------
 struct App {
     hwnd: HWND,
     icon: HICON,
@@ -110,8 +297,11 @@ struct App {
     seen: Option<(Instant, bool)>, // último quadro do jogo e se eu estava no carro
     demo: bool,
     edit: bool,
+    page: usize, // página aberta no Settings
     mode: Mode,
-    drag: Option<(usize, f32, f32)>,
+    drag: Option<(Option<usize>, f32, f32)>, // o bloco (ou o próprio painel do Settings) e onde o mouse pegou
+    guides: [Option<f32>; 2], // com o que o bloco arrastado está alinhado: linha em pé e deitada
+    panel: (f32, f32),
     record: Option<fs::File>,
     hotkey: bool,
     started: Instant,
@@ -130,6 +320,7 @@ impl App {
             let hwnd = CreateWindowExW(style, w!("HudIracing"), w!("HUD iRacing"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
             let hotkey = RegisterHotKey(Some(hwnd), HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, b'H' as u32).is_ok();
+            let fake_session = demo::session();
             let app = Self {
                 hwnd, icon, hotkey, demo,
                 gpu: None,
@@ -137,13 +328,16 @@ impl App {
                 scale: 1.0,
                 layout: Layout::load(data_dir().join("layout.txt")),
                 telemetry: Telemetry::new(),
-                live: Hud::default(),
-                fake: Hud::default(),
-                fake_session: demo::session(),
+                live: Hud::new(data_dir().join("maps")),
+                fake: Hud::demo(&fake_session),
+                fake_session,
                 seen: None,
                 edit: false,
+                page: 0,
                 mode: Mode::Idle,
                 drag: None,
+                guides: [None; 2],
+                panel: (0.0, 0.0),
                 record: record.then(|| fs::File::create(data_dir().join("radar.csv")).ok()).flatten(),
                 started: Instant::now(),
                 quit: false,
@@ -162,8 +356,8 @@ impl App {
             uCallbackMessage: TRAY,
             hIcon: self.icon,
             szTip: wide("HUD iRacing"),
-            szInfoTitle: wide("HUD iRacing ligado"),
-            szInfo: wide("Fica aqui na bandeja e aparece quando você entrar no carro."),
+            szInfoTitle: wide(lang::t().hello[0]),
+            szInfo: wide(lang::t().hello[1]),
             ..Default::default()
         };
         if !unsafe { Shell_NotifyIconW(what, &data) }.as_bool() && what == NIM_ADD {
@@ -174,8 +368,9 @@ impl App {
     fn menu(&mut self) -> Result<()> {
         unsafe {
             let menu = CreatePopupMenu()?;
-            AppendMenuW(menu, MF_STRING, 1, if self.hotkey { w!("Settings\tCtrl+Shift+H") } else { w!("Settings") })?;
-            AppendMenuW(menu, MF_STRING, 2, w!("Fechar"))?;
+            let words = lang::t();
+            AppendMenuW(menu, MF_STRING, 1, &HSTRING::from(format!("{}{}", words.settings, if self.hotkey { "\tCtrl+Shift+H" } else { "" })))?;
+            AppendMenuW(menu, MF_STRING, 2, &HSTRING::from(words.close))?;
             let mut at = POINT::default();
             GetCursorPos(&mut at)?;
             let _ = SetForegroundWindow(self.hwnd); // sem isto o menu não fecha ao clicar fora
@@ -189,7 +384,7 @@ impl App {
     }
 
     fn set_edit(&mut self, on: bool) {
-        (self.edit, self.drag) = (on, None);
+        (self.edit, self.drag, self.guides, self.panel) = (on, None, [None; 2], (0.0, 0.0));
         // Dirigindo, o clique passa direto para o jogo.
         let through = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
         unsafe {
@@ -205,35 +400,53 @@ impl App {
     }
 
     // ---------- Settings ----------
-    fn editor(&self) -> (Rect, Vec<(Rect, Action)>) {
-        let (w, h) = self.screen();
-        let p = rect((w - EDIT_W) / 2.0, h * 0.58, EDIT_W, EDIT_H);
-        let mut items: Vec<_> = (0..BLOCKS.len())
-            .map(|i| (rect(p.x + 18.0 + (i % 3) as f32 * 142.0, p.y + 72.0 + (i / 3) as f32 * 28.0, 140.0, 26.0), Action::Toggle(i)))
-            .collect();
-        let y = p.y + EDIT_H - 50.0;
-        items.extend([
-            (rect(p.x + 18.0, y, 170.0, 36.0), Action::Reset),
-            (rect(p.x + 196.0, y, 130.0, 36.0), Action::Quit),
-            (rect(p.x + 334.0, y, 108.0, 36.0), Action::Done),
-        ]);
-        (p, items)
+    fn act(&mut self, r: Rect, item: Item, at: (f32, f32)) {
+        let (screen, page) = (self.screen(), self.page);
+        let from_right = r.x + r.w - at.0;
+        let by = if from_right < STEPPER / 2.0 { 1 } else { -1 }; // em qual das setas
+        match item {
+            Item::Page(i) if (1..SETUP).contains(&i) && from_right < 46.0 => {
+                let p = self.layout.place(i - 1, screen);
+                self.layout.set(i - 1, Place { visible: !p.visible, ..p });
+            }
+            Item::Page(i) => self.page = i,
+            Item::Size if from_right < STEPPER => self.resize(page - 1, by),
+            Item::Opt(o) | Item::When(o) => {
+                let id = o.of(page_id(page));
+                let value = if o.is_switch() { Some(!options::on(&id) as u8 as f32) } else { o.next(page_id(page), by).filter(|_| from_right < STEPPER) };
+                match (value, page.checked_sub(1).filter(|i| *i < BLOCKS.len())) {
+                    (Some(v), Some(i)) => self.layout.change(i, screen, |_| options::set(&id, v)),
+                    (Some(v), None) => options::set(&id, v),
+                    _ => {}
+                }
+            }
+            Item::Language(i) => lang::set(i),
+            Item::Reset if page > 0 => self.layout.restore(page - 1, screen),
+            Item::Reset => self.layout.reset(),
+            Item::Quit => self.quit = true,
+            Item::Done => self.set_edit(false),
+            Item::Site(i) => {
+                let mut url = SITES[i].url.to_string();
+                if url.ends_with('=') {
+                    url += &logic::setup_search(self.telemetry.session.as_ref());
+                }
+                let done = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+                if done.0 as usize <= 32 {
+                    log("O Windows não abriu o navegador");
+                }
+                self.set_edit(false); // o Settings fica por cima de tudo e taparia o navegador
+            }
+            Item::Size | Item::Label(_) | Item::Note(_) | Item::Fact(_) | Item::Heads => {}
+        }
+        self.layout.save();
     }
 
-    fn act(&mut self, action: Action) {
-        match action {
-            Action::Toggle(i) => {
-                let p = self.layout.place(i, self.screen());
-                self.layout.set(i, Place { visible: !p.visible, ..p });
-                self.layout.save();
-            }
-            Action::Reset => {
-                self.layout.reset();
-                self.layout.save();
-            }
-            Action::Quit => self.quit = true,
-            Action::Done => self.set_edit(false),
-        }
+    fn resize(&mut self, i: usize, by: isize) {
+        let screen = self.screen();
+        let p = self.layout.place(i, screen);
+        let scale = (p.scale * 20.0 + by as f32).round().clamp(10.0, 40.0) / 20.0;
+        self.layout.change(i, screen, |l| l.set(i, Place { scale, ..p }));
+        self.layout.save();
     }
 
     fn block_at(&self, at: (f32, f32)) -> Option<usize> {
@@ -248,32 +461,41 @@ impl App {
             WM_CLOSE => self.quit = true,
             WM_DISPLAYCHANGE | WM_DPICHANGED if self.mode != Mode::Idle => self.show()?,
             WM_LBUTTONDOWN if self.edit => {
-                let (panel, items) = self.editor();
-                if let Some((_, action)) = items.into_iter().find(|(r, _)| r.has(at)) {
-                    self.act(action);
-                } else if !panel.has(at) && let Some(i) = self.block_at(at) {
+                let (panel, items) = editor(self.screen(), self.panel, self.page, self.telemetry.session.is_some());
+                if let Some((r, item)) = items.into_iter().find(|(r, item)| r.has(at) && !matches!(item, Item::Label(_) | Item::Note(_) | Item::Fact(_) | Item::Heads)) {
+                    self.act(r, item, at);
+                } else if panel.has(at) {
+                    self.drag = Some((None, at.0 - self.panel.0, at.1 - self.panel.1));
+                } else if let Some(i) = self.block_at(at) {
                     let p = self.layout.place(i, self.screen());
-                    self.drag = Some((i, at.0 - p.x, at.1 - p.y));
+                    self.page = i + 1;
+                    self.drag = Some((Some(i), at.0 - p.x, at.1 - p.y));
+                }
+                if self.drag.is_some() {
                     unsafe { SetCapture(self.hwnd) };
                 }
             }
             WM_MOUSEMOVE => {
-                if let Some((i, dx, dy)) = self.drag {
-                    let p = self.layout.place(i, self.screen());
-                    self.layout.set(i, Place { x: at.0 - dx, y: at.1 - dy, ..p });
+                let Some((what, dx, dy)) = self.drag else { return Ok(()) };
+                let (x, y) = (at.0 - dx, at.1 - dy);
+                match what {
+                    Some(i) => {
+                        let ((x, y), guides) = self.layout.snap(i, (x, y), self.screen());
+                        self.guides = guides;
+                        self.layout.set(i, Place { x, y, ..self.layout.place(i, self.screen()) });
+                    }
+                    None => self.panel = (x, y),
                 }
             }
             WM_LBUTTONUP if self.drag.take().is_some() => {
+                self.guides = [None; 2];
                 unsafe { ReleaseCapture()? };
                 self.layout.save();
             }
             WM_MOUSEWHEEL if self.edit => {
                 // Aqui a posição vem em coordenadas da tela; a janela começa em (0, 0), então são as mesmas.
                 if let Some(i) = self.block_at(at) {
-                    let p = self.layout.place(i, self.screen());
-                    let step = 0.05 * ((w.0 >> 16) as i16).signum() as f32;
-                    self.layout.set(i, Place { scale: ((p.scale + step) * 20.0).round().clamp(10.0, 40.0) / 20.0, ..p });
-                    self.layout.save();
+                    self.resize(i, ((w.0 >> 16) as i16).signum() as isize);
                 }
             }
             _ if msg == taskbar_created() => self.tray(NIM_ADD),
@@ -305,54 +527,44 @@ impl App {
 
     fn paint(&self, g: &mut Gpu) -> Result<()> {
         let hud = if self.mode == Mode::Demo { &self.fake } else { &self.live };
-        for (i, b) in BLOCKS.iter().enumerate() {
-            let p = self.layout.place(i, self.screen());
-            if !p.visible {
-                continue;
-            }
+        // No Settings aparece até o que está desligado nesta sessão, para dar para ajustar.
+        let now = |b: &Block| self.edit || hud.kind.is_empty() || options::on(&format!("{}.{}", b.id, hud.kind));
+        let shown = || (0..BLOCKS.len()).map(|i| (i, &BLOCKS[i], self.layout.place(i, self.screen()))).filter(|(_, b, p)| p.visible && now(b));
+        let to = |g: &mut Gpu, b: &Block, p: Place| {
             g.origin(p.x * self.scale, p.y * self.scale, p.scale * self.scale);
-            (b.draw)(g, hud)?;
+            g.glass = options::get(&format!("{}.background", b.id)) / 100.0;
+        };
+        g.layer(self.edit, |g| {
+            shown().try_for_each(|(_, b, p)| {
+                to(g, b, p);
+                (b.still)(g, hud)
+            })
+        })?;
+        for (i, b, p) in shown() {
+            to(g, b, p);
+            (b.live)(g, hud)?;
             if self.edit {
-                g.outline(rect(-4.0, -4.0, b.w + 8.0, b.h + 8.0), 4.0, 2.0, true, (0xffffff, 0.6));
+                let ((w, h), open) = ((b.size)(), i + 1 == self.page);
+                g.outline(rect(-4.0, -4.0, w + 8.0, h + 8.0), 4.0, 2.0, !open, (0xffffff, if open { 1.0 } else { 0.5 }))?;
             }
         }
         if !self.edit {
             return Ok(());
         }
         g.origin(0.0, 0.0, self.scale);
-        let (p, items) = self.editor();
-        g.fill(p, 14.0, (0x121212, 0.96));
-        g.text("Editar o HUD", rect(p.x + 18.0, p.y + 14.0, 400.0, 22.0), BOLD, Align::Left, WHITE)?;
-        g.text("Arraste para mover. Roda do mouse muda o tamanho.", rect(p.x + 18.0, p.y + 38.0, 424.0, 22.0), TEXT, Align::Left, WHITE)?;
-        for (r, action) in items {
-            let (label, main) = match action {
-                Action::Toggle(i) => {
-                    let on = self.layout.place(i, self.screen()).visible;
-                    let mark = rect(r.x, r.y + 5.0, 16.0, 16.0);
-                    g.fill(mark, 4.0, if on { GOOD } else { (0x3a3a3a, 1.0) });
-                    if on {
-                        g.polyline(&[(mark.x + 3.5, mark.y + 8.5), (mark.x + 7.0, mark.y + 12.0), (mark.x + 12.5, mark.y + 4.5)], 2.0, (0x04240a, 1.0))?;
-                    } else {
-                        g.outline(mark, 4.0, 1.0, false, (0x9a9a9a, 1.0));
-                    }
-                    g.text(BLOCKS[i].name, rect(r.x + 23.0, r.y, r.w - 23.0, r.h), TEXT, Align::Left, WHITE)?;
-                    continue;
-                }
-                Action::Reset => ("Restaurar posições", false),
-                Action::Quit => ("Fechar o HUD", false),
-                Action::Done => ("Pronto", true),
-            };
-            g.fill(r, 8.0, if main { GOOD } else { (0x3a3a3a, 1.0) });
-            g.text(label, r, if main { BOLD } else { TEXT }, Align::Center, if main { (0x04240a, 1.0) } else { WHITE })?;
+        let ((w, h), [up, flat]) = (self.screen(), self.guides);
+        for (a, b) in up.map(|x| ((x, 0.0), (x, h))).into_iter().chain(flat.map(|y| ((0.0, y), (w, y)))) {
+            g.line(a, b, 3.0, (0, 0.35))?;
+            g.line(a, b, 1.0, WHITE)?;
         }
-        Ok(())
+        paint_editor(g, self.screen(), self.panel, self.page, &self.layout, self.telemetry.session.as_ref())
     }
 
     /// Diagnóstico do radar (--gravar): o que o jogo disse e o que foi desenhado, quando há alguém perto.
     fn record(&mut self) {
         let (Some(file), r, t) = (&mut self.record, &self.live.radar, &self.live.frame) else { return };
         if r.left + r.right + r.cars.len() > 0 {
-            let cars: Vec<String> = r.cars.iter().map(|c| format!("{}:{:.2}:{}", c.id, c.d, c.lane)).collect();
+            let cars: Vec<String> = r.cars.iter().map(|c| format!("{}:{:.2}:{}:{:.2}", c.id, c.d, c.lane, c.shown)).collect();
             let _ = writeln!(file, "{:.3};{};{:.2};{:.2};{:.1};{}", t.time, t.spotter, t.dist_ahead, t.dist_behind, t.speed, cars.join(" "));
         }
     }
@@ -381,7 +593,7 @@ impl App {
             }
         }
         if mode == Mode::Demo {
-            self.fake.update(demo::frame(self.started.elapsed().as_secs_f64()), &self.fake_session);
+            self.fake.update(demo::frame(demo::clock(self.started.elapsed().as_secs_f64())), &self.fake_session);
         }
         if mode == Mode::Demo || (mode == Mode::Live && (fresh || self.edit)) {
             self.draw()?;
@@ -430,6 +642,37 @@ fn main() {
         match App::new(arg("--demo"), arg("--gravar")) {
             Ok(mut app) => app.run(),
             Err(e) => log(&format!("Não abriu: {e}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtro_dos_setups() {
+        let sites = |price, trusted| {
+            options::load(&format!("setup.price {price}\nsetup.trusted {trusted}"));
+            let (_, items) = editor((1920.0, 1080.0), (0.0, 0.0), SETUP, true);
+            items.into_iter().filter_map(|(_, i)| if let Item::Site(i) = i { Some(SITES[i].name) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(sites(0, 0).len(), SITES.len());
+        assert!(sites(1, 0).contains(&"iRacing Forum") && !sites(1, 0).contains(&"Coach Dave"), "só os que têm grátis");
+        assert!(!sites(2, 0).contains(&"iRacing Forum") && sites(2, 0).contains(&"Coach Dave"), "só os que têm pago");
+        assert_eq!(sites(1, 1), ["VRS", "Majors Garage"]);
+        options::load("");
+    }
+
+    #[test]
+    fn toda_pagina_cabe_no_settings() {
+        for (page, playing) in (0..=SETUP).flat_map(|p| [(p, true), (p, false)]) {
+            let (p, items) = editor((1920.0, 1080.0), (0.0, 0.0), page, playing);
+            for (n, (r, _)) in items.iter().enumerate() {
+                assert!(r.y >= p.y && r.y + r.h <= p.y + p.h && r.x >= p.x && r.x + r.w <= p.x + p.w, "página {page}: item {n} para fora");
+                let over = |o: &Rect| r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h;
+                assert!(!items[n + 1..].iter().any(|(o, _)| over(o)), "página {page}: item {n} em cima de outro");
+            }
         }
     }
 }

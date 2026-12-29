@@ -2,8 +2,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 pub const CAR_M: f64 = 4.6; // comprimento típico de um carro, em metros
-pub const RADAR_M: f64 = 20.0; // alcance do radar para a frente e para trás
+const RADAR_M: f64 = 40.0; // o maior alcance que se pode escolher para o radar
 const ALONGSIDE_M: f64 = 8.0; // até onde um carro pode ser o que o spotter está avisando
+const BUMPER_M: f64 = 3.0; // colados, os carros mais curtos ficam a menos que CAR_M; abaixo disto estão lado a lado
+const FADE_S: f64 = 0.2; // quanto leva para um carro aparecer ou sumir
 const HOLD_S: f64 = 3.0; // por quanto tempo o lado continua valendo depois que o spotter se cala
 const UNLIMITED_LAPS: i32 = 32767;
 const UNLIMITED_TIME: f64 = 604800.0;
@@ -44,7 +46,21 @@ pub struct Frame {
     pub rpm: f64,
     pub throttle: f64,
     pub brake: f64,
+    pub clutch: f64, // 1 = pedal pisado
     pub fuel: f64,
+    pub fuel_pct: f64, // 0 a 1
+    pub vx: f64,       // m/s para a frente do carro
+    pub vy: f64,       // m/s para a esquerda dele
+    pub north: f64,    // para onde aponta: 0 = norte, cresce no sentido horário
+    pub incidents: i32,
+    pub warnings: u32,
+    pub track_temp: f64,
+    pub air_temp: f64,
+    pub wetness: i32, // 0 = não informado, 1 = seca, 7 = encharcada
+    pub rain: f64,    // 0 a 1
+    pub wind: f64,    // m/s
+    pub wind_from: f64, // de onde vem, medido como north
+    pub day_time: f64, // hora do dia na pista, em segundos
     pub spotter: i32,
     pub dist_ahead: f64,
     pub dist_behind: f64,
@@ -70,18 +86,24 @@ pub struct Car {
 #[derive(Clone, Default)]
 pub struct Session {
     pub key: String,
+    pub car: String,
+    pub track: String,
+    pub fixed_setup: bool, // a sessão só aceita o setup dela
     pub track_len: f64,
     pub est_lap: f64,
     pub lights: Rpm,
     pub redline: f64,
     pub sectors: Vec<f64>,
+    pub incident_limit: i32, // 0 = sem limite
+    pub pit_limit: f64,      // km/h
+    pub box_pct: f64,        // onde fica a minha vaga, na volta
     pub cars: BTreeMap<usize, Car>,
     pub grid: BTreeMap<usize, i32>,
     pub types: BTreeMap<i32, String>,
 }
 
 /// Diferença entre duas posições na volta, em [-0,5; 0,5]: resolve a linha de chegada.
-fn wrap(d: f64) -> f64 {
+pub fn wrap(d: f64) -> f64 {
     d - d.round()
 }
 
@@ -122,6 +144,11 @@ impl<'a> Section<'a> {
     fn get(&self, key: &str) -> &'a str {
         self.0.iter().filter(|l| !l.starts_with("  ")).filter_map(|l| Self::pair(l)).find(|(k, _)| *k == key).map_or("", |x| x.1)
     }
+    /// Chave dentro de um grupo da seção.
+    fn inner(&self, group: &str, key: &str) -> &'a str {
+        let body = self.0.iter().skip_while(|l| l.trim_end().strip_prefix(' ').and_then(|l| l.strip_suffix(':')) != Some(group)).skip(1);
+        body.take_while(|l| l.starts_with("  ")).filter_map(|l| Self::pair(l)).find(|(k, _)| *k == key).map_or("", |x| x.1)
+    }
     /// Itens " - Chave: valor"; listas dentro deles (mais recuadas) são ignoradas.
     fn list(&self, name: &str) -> Vec<Item<'a>> {
         let mut out: Vec<Item> = vec![];
@@ -158,9 +185,12 @@ pub fn parse_session(text: &str) -> Option<Session> {
     let (weekend, driver) = (Section::new(text, "WeekendInfo"), Section::new(text, "DriverInfo"));
     let drivers = driver.list("Drivers");
     let me = num(driver.get("DriverCarIdx")) as i32;
-    let car = drivers.iter().find(|d| int(d, "CarIdx") == me).map(|d| text_of(d, "CarPath")).unwrap_or_default();
+    let my = |key| drivers.iter().find(|d| int(d, "CarIdx") == me).map(|d| text_of(d, key)).unwrap_or_default();
     let s = Session {
-        key: format!("{}|{car}", weekend.get("TrackID")),
+        key: format!("{}|{}", weekend.get("TrackID"), my("CarPath")),
+        car: my("CarScreenName"),
+        track: weekend.get("TrackDisplayName").into(),
+        fixed_setup: num(weekend.inner("WeekendOptions", "IsFixedSetup")) != 0.0,
         track_len: num(weekend.get("TrackLength")) * 1000.0,
         est_lap: num(driver.get("DriverCarEstLapTime")),
         lights: Rpm {
@@ -169,6 +199,9 @@ pub fn parse_session(text: &str) -> Option<Session> {
             blink: num(driver.get("DriverCarSLBlinkRPM")),
         },
         redline: num(driver.get("DriverCarRedLine")),
+        incident_limit: num(weekend.inner("WeekendOptions", "IncidentLimit")) as i32, // "unlimited" vira 0
+        pit_limit: num(weekend.get("TrackPitSpeedLimit")),
+        box_pct: num(driver.get("DriverPitTrkPct")),
         sectors: Section::new(text, "SplitTimeInfo").list("Sectors").iter().map(|x| float(x, "SectorStartPct")).collect(),
         cars: drivers
             .iter()
@@ -184,12 +217,21 @@ pub fn parse_session(text: &str) -> Option<Session> {
     (s.track_len > 0.0 && !s.cars.is_empty()).then_some(s)
 }
 
+/// "iRacing setup", o carro e a pista, do jeito que vai no endereço de uma busca.
+pub fn setup_search(s: Option<&Session>) -> String {
+    let what = s.map_or("iRacing setup".into(), |s| format!("iRacing setup {} {}", s.car, s.track));
+    what.trim_end().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 // ---------- radar ----------
 /// O iRacing não informa a posição lateral dos outros carros. O que existe é a distância ao longo da pista e o
-/// aviso do spotter (esquerda/direita). Quem o spotter não apontou fica sem lado, e a tela mostra só a distância.
+/// aviso do spotter (esquerda/direita). Por isso só aparece como carro quem ele está apontando; de quem vem à frente
+/// ou atrás, só se diz que há alguém e quão perto.
 #[derive(Default)]
 pub struct Radar {
     sides: HashMap<usize, (i32, f64)>, // carro -> (faixa, até quando vale)
+    shown: HashMap<usize, f64>,        // carro -> quanto dele aparecia no quadro anterior
+    time: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -197,6 +239,8 @@ pub struct RadarCar {
     pub id: usize,
     pub d: f64,    // metros; positivo = à frente
     pub lane: i32, // -2, -1, 1, 2; 0 = lado desconhecido
+    pub beside: bool, // é dele que o spotter está avisando agora
+    pub shown: f64, // 0 a 1: aparece e some aos poucos junto com o aviso
 }
 
 #[derive(Default)]
@@ -204,6 +248,15 @@ pub struct RadarView {
     pub left: usize,
     pub right: usize,
     pub cars: Vec<RadarCar>,
+}
+
+impl RadarView {
+    /// Quão perto está o primeiro carro à frente (way 1) ou atrás (-1): 0 = a range metros ou mais, 1 = colado.
+    /// Quem está ao lado não conta.
+    pub fn close(&self, way: f64, range: f64) -> f64 {
+        let near = self.cars.iter().filter(|c| c.d * way >= BUMPER_M);
+        near.map(|c| (1.0 - c.shown) * ((range - c.d.abs()) / (range - CAR_M)).clamp(0.0, 1.0)).fold(0.0, f64::max)
+    }
 }
 
 impl Radar {
@@ -221,17 +274,22 @@ impl Radar {
         self.sides.retain(|_, (_, until)| (t.time..=t.time + HOLD_S).contains(until));
         let mut list: Vec<RadarCar> = cars(t, s)
             .filter(|(id, _, c)| *id != t.me && c.in_world && c.pit == t.on_pit)
-            .map(|(id, _, c)| RadarCar { id, d: wrap(c.pct - mine) * s.track_len, lane: self.sides.get(&id).map_or(0, |x| x.0) })
+            .map(|(id, _, c)| RadarCar { id, d: wrap(c.pct - mine) * s.track_len, lane: self.sides.get(&id).map_or(0, |x| x.0), beside: false, shown: 0.0 })
             .filter(|c| c.d.abs() <= RADAR_M)
             .collect();
 
         let mut near: Vec<&mut RadarCar> = list.iter_mut().filter(|c| c.d.abs() < ALONGSIDE_M).collect();
         for (i, lane) in assign(&near, left, right) {
-            near[i].lane = lane;
+            (near[i].lane, near[i].beside) = (lane, true);
             self.sides.insert(near[i].id, (lane, t.time + HOLD_S));
         }
-        // Emparelhado sem aviso do spotter: está longe para o lado, e não há como dizer qual.
-        list.retain(|c| c.lane != 0 || c.d.abs() >= CAR_M);
+        let step = (t.time - self.time).max(0.0) / FADE_S;
+        for c in &mut list {
+            let was = self.shown.get(&c.id).copied().unwrap_or(0.0);
+            c.shown = (was + if c.beside { step } else { -step }).clamp(0.0, 1.0);
+        }
+        self.shown = list.iter().map(|c| (c.id, c.shown)).collect();
+        self.time = t.time;
         RadarView { left, right, cars: list }
     }
 }
@@ -260,6 +318,43 @@ fn assign(near: &[&mut RadarCar], left: usize, right: usize) -> Vec<(usize, i32)
     order.into_iter().zip(1..).map(|(i, k)| (i, side * k)).collect()
 }
 
+// ---------- volta mais rápida ----------
+/// Quem acabou de fazer a volta mais rápida da sessão na sua classe. Vale durante a volta seguinte.
+#[derive(Default)]
+pub struct Fastest {
+    session: Option<(i32, f64)>,        // número da sessão e hora do último quadro
+    best: HashMap<i32, f64>,            // classe -> o tempo a bater
+    holder: HashMap<i32, (usize, i32)>, // classe -> o carro e a volta em que ele fica destacado
+    running: Vec<usize>,                // quem estava na pista no último quadro
+}
+
+impl Fastest {
+    pub fn update(&mut self, t: &Frame, s: &Session) {
+        // Só vale a volta que eu vi terminar. O que apareceu enquanto eu estava fora, ou o piloto na garagem, é só o tempo a bater.
+        let following = self.session.is_some_and(|(n, time)| n == t.session_num && (0.0..2.0).contains(&(t.time - time)));
+        if !following || cars(t, s).all(|(.., c)| c.best <= 0.0) {
+            *self = Self::default();
+        }
+        self.session = Some((t.session_num, t.time));
+        for (id, car, c) in cars(t, s).filter(|(.., c)| c.best > 0.0) {
+            if self.best.get(&car.class).is_none_or(|best| c.best < *best) {
+                self.best.insert(car.class, c.best);
+                if self.running.contains(&id) {
+                    // O tempo costuma sair logo depois da linha; se sair antes, a volta seguinte ainda não foi contada.
+                    self.holder.insert(car.class, (id, c.lap + (c.pct > 0.5) as i32));
+                }
+            }
+        }
+        self.running.clear();
+        self.running.extend(cars(t, s).filter(|(.., c)| c.in_world).map(|(id, ..)| id));
+        self.holder.retain(|_, (id, lap)| t.cars.get(*id).is_some_and(|c| c.in_world && c.lap <= *lap));
+    }
+
+    pub fn has(&self, id: usize) -> bool {
+        self.holder.values().any(|h| h.0 == id)
+    }
+}
+
 // ---------- gaps ----------
 struct Gap {
     dp: f64,    // fração de volta até o carro; positivo = à frente
@@ -282,6 +377,7 @@ fn gap_to(t: &Frame, s: &Session, car: &Car, c: &CarFrame) -> Gap {
 
 #[derive(Default)]
 pub struct Row {
+    pub id: usize,
     pub me: bool,
     pub pos: i32,
     pub name: String,
@@ -289,18 +385,20 @@ pub struct Row {
     pub gain: Option<i32>,
     pub gap: Option<f64>,
     pub laps: i32,
+    pub ahead: f64, // voltas à minha frente, com a fração
     pub time: f64,
     pub pit: bool,
 }
 
-pub fn relative(t: &Frame, s: &Session) -> Vec<Row> {
+/// Quem está em volta de mim na pista, até side carros para cada lado. Com pits, também quem está no box.
+pub fn relative(t: &Frame, s: &Session, side: usize, pits: bool) -> Vec<Row> {
     let race = is_race(t, s);
     let mut rows: Vec<(f64, Row)> = cars(t, s)
-        .filter(|(id, _, c)| *id == t.me || c.in_world)
+        .filter(|(id, _, c)| *id == t.me || (c.in_world && (pits || !c.pit)))
         .map(|(id, car, c)| {
             let (g, me) = (gap_to(t, s, car, c), id == t.me);
             let row = Row {
-                me, pos: c.pos, name: car.name.clone(), ir: car.ir, pit: c.pit,
+                id, me, pos: c.pos, name: car.name.clone(), ir: car.ir, pit: c.pit, time: c.last,
                 gap: Some(if me { 0.0 } else { g.time }), laps: if race { g.laps } else { 0 }, ..Row::default()
             };
             (if me { 0.0 } else { g.dp }, row)
@@ -308,10 +406,12 @@ pub fn relative(t: &Frame, s: &Session) -> Vec<Row> {
         .collect();
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
     let Some(i) = rows.iter().position(|r| r.1.me) else { return vec![] };
-    rows.into_iter().map(|r| r.1).skip(i.saturating_sub(3)).take(i.min(3) + 4).collect()
+    rows.into_iter().map(|r| r.1).skip(i.saturating_sub(side)).take(i.min(side) + 1 + side).collect()
 }
 
-pub fn standings(t: &Frame, s: &Session) -> Vec<Row> {
+/// O líder e quem está em volta de mim na classificação, em até shown linhas.
+/// Na corrida, a diferença é para mim (quem está à frente é positivo) ou quanto falta para o líder.
+pub fn standings(t: &Frame, s: &Session, shown: usize, to_leader: bool) -> Vec<Row> {
     let (race, class) = (is_race(t, s), s.cars.get(&t.me).map(|c| c.class));
     let mut all: Vec<Row> = vec![];
     for (id, car, c) in cars(t, s) {
@@ -322,11 +422,12 @@ pub fn standings(t: &Frame, s: &Session) -> Vec<Row> {
             continue;
         }
         let mut row = Row {
-            me: id == t.me, pos, name: car.name.clone(), pit: c.pit, time: if race { c.last } else { c.best },
+            id, me: id == t.me, pos, name: car.name.clone(), ir: car.ir, pit: c.pit, time: if race { c.last } else { c.best },
             gain: grid.filter(|_| pos > 0).map(|g| g - pos), ..Row::default()
         };
         if race && !row.me && c.in_world {
             let g = gap_to(t, s, car, c);
+            row.ahead = g.total;
             row.laps = g.total.trunc() as i32;
             row.gap = Some(g.time + g.laps as f64 * g.lap_time);
         }
@@ -338,10 +439,16 @@ pub fn standings(t: &Frame, s: &Session) -> Vec<Row> {
             r.gap = Some(r.time - lead);
         }
     }
-    // Líder sempre, mais uma janela de 6 com dois à minha frente.
-    let me = all.iter().position(|r| r.me).unwrap_or(0) as isize;
-    let start = (me - 2).min(all.len() as isize - 6).max(1) as usize;
-    all.into_iter().enumerate().filter(|(i, _)| *i == 0 || (start..start + 6).contains(i)).map(|x| x.1).collect()
+    if race && to_leader && let Some((gap, ahead)) = all.first().map(|r| (if r.me { Some(0.0) } else { r.gap }, r.ahead)) {
+        for r in &mut all {
+            r.gap = gap.zip(if r.me { Some(0.0) } else { r.gap }).map(|(lead, g)| lead - g).filter(|g| *g > 0.0);
+            r.laps = (ahead - r.ahead).trunc() as i32;
+        }
+    }
+    // Líder sempre, mais uma janela com um terço dela à minha frente.
+    let (me, window) = (all.iter().position(|r| r.me).unwrap_or(0) as isize, shown as isize - 1);
+    let start = (me - window / 3).min(all.len() as isize - window).max(1) as usize;
+    all.into_iter().enumerate().filter(|(i, _)| *i == 0 || (start..start + shown - 1).contains(i)).map(|x| x.1).collect()
 }
 
 // ---------- combustível ----------
@@ -354,6 +461,14 @@ pub struct Fuel {
 }
 
 impl Fuel {
+    pub fn last(&self) -> Option<f64> {
+        self.laps.last().copied()
+    }
+
+    pub fn most(&self) -> Option<f64> {
+        self.laps.iter().copied().reduce(f64::max)
+    }
+
     pub fn per_lap(&self) -> Option<f64> {
         (!self.laps.is_empty()).then(|| self.laps.iter().sum::<f64>() / self.laps.len() as f64)
     }
@@ -399,12 +514,78 @@ pub fn laps_to_go(t: &Frame, s: &Session) -> Option<f64> {
     left.is_finite().then_some(left.max(0.0))
 }
 
+// ---------- mapa, grid e voltas ----------
+pub struct Dot {
+    pub pct: f64,
+    pub pos: i32,
+    pub me: bool,
+    pub pit: bool,
+    pub laps: i32, // voltas a mais (+) ou a menos (−) que eu
+}
+
+pub fn dots(t: &Frame, s: &Session) -> Vec<Dot> {
+    let race = is_race(t, s);
+    let mut all: Vec<Dot> = cars(t, s)
+        .filter(|(id, _, c)| *id == t.me || c.in_world)
+        .map(|(id, car, c)| Dot { pct: c.pct, pos: c.pos, me: id == t.me, pit: c.pit, laps: if race { gap_to(t, s, car, c).laps } else { 0 } })
+        .collect();
+    all.sort_by_key(|d| d.me); // eu por último, por cima dos outros
+    all
+}
+
+/// Força do grid da minha classe, pela fórmula conhecida do iRacing. None = ninguém tem iRating.
+pub fn field_strength(t: &Frame, s: &Session) -> Option<f64> {
+    let (class, k) = (s.cars.get(&t.me)?.class, 1600.0 / std::f64::consts::LN_2);
+    let all: Vec<f64> = s.cars.values().filter(|c| c.class == class && c.ir > 0).map(|c| (-c.ir as f64 / k).exp()).collect();
+    (!all.is_empty()).then(|| k * (all.len() as f64 / all.iter().sum::<f64>()).ln())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lap {
+    pub number: i32,
+    pub time: f64,
+    pub incidents: i32,
+}
+
+/// As últimas voltas com tempo, da mais nova para a mais velha.
+#[derive(Default)]
+pub struct Laps {
+    pub list: Vec<Lap>,
+    seen: Option<(i32, f64)>, // volta em andamento e último tempo informado
+    incidents: i32,           // contagem no começo da volta em andamento
+    done: Option<(i32, i32)>, // volta que acabou e ainda espera o tempo, que o iRacing publica um pouco depois
+}
+
+impl Laps {
+    pub const KEPT: usize = 10;
+
+    pub fn update(&mut self, t: &Frame) {
+        let Some((lap, time)) = self.seen.replace((t.lap, t.last)) else {
+            self.incidents = t.incidents;
+            return;
+        };
+        if t.lap < lap {
+            self.list.clear(); // outra sessão
+        }
+        if t.lap != lap {
+            self.done = (t.lap == lap + 1).then_some((lap, t.incidents - self.incidents));
+            self.incidents = t.incidents;
+        }
+        if t.last != time && t.last > 0.0 && let Some((number, incidents)) = self.done.take() {
+            self.list.insert(0, Lap { number, time: t.last, incidents });
+            self.list.truncate(Self::KEPT);
+        }
+    }
+}
+
 // ---------- setores e delta ----------
-/// Quanto avancei desde o quadro anterior. None em teleporte, ré ou troca de sessão: o que estava sendo medido não vale.
-fn advance(prev: Option<(f64, f64)>, t: &Frame) -> Option<f64> {
+/// Quanto avancei desde o quadro anterior. None em teleporte, tempo fora do carro, linha cruzada de ré ou troca de
+/// sessão: o que estava sendo medido não vale.
+pub fn advance(prev: Option<(f64, f64)>, t: &Frame) -> Option<f64> {
     let (pct, time) = prev?;
     let step = wrap(t.pct - pct);
-    (t.on_track && t.time >= time && (-0.001..=0.05).contains(&step)).then_some(step)
+    let line_backwards = step < 0.0 && t.pct > pct;
+    (t.on_track && (time..time + 5.0).contains(&t.time) && (-0.001..=0.05).contains(&step) && !line_backwards).then_some(step)
 }
 
 #[derive(Clone, Copy)]
@@ -430,6 +611,7 @@ impl Sectors {
         }
         let idx = s.sectors.iter().rposition(|x| *x <= t.pct).unwrap_or(0);
         match (advance(self.prev, t), self.prev) {
+            (Some(step), _) if idx != self.idx && step < 0.0 => self.t0 = None, // voltei de ré para o setor anterior
             (Some(step), Some((pct, time))) if idx != self.idx => {
                 let into = if step > 0.0 { (wrap(s.sectors[idx] - pct) / step).clamp(0.0, 1.0) } else { 0.0 };
                 let crossed = time + (t.time - time) * into;
@@ -452,11 +634,12 @@ impl Sectors {
     }
 }
 
-/// Compara a volta atual com a melhor volta completa que o HUD viu, ponto a ponto da pista.
+/// Compara a volta atual com a melhor volta completa que o HUD viu, ou com a última, ponto a ponto da pista.
 /// O delta do iRacing só existe quando ele tem uma volta válida guardada para o carro e a pista.
 #[derive(Default)]
 pub struct Delta {
     best: Vec<(f64, f64)>, // (ponto da volta, tempo desde a linha); o último é (1, tempo da volta)
+    last: Vec<(f64, f64)>,
     lap: Vec<(f64, f64)>,
     start: Option<f64>,
     prev: Option<(f64, f64)>,
@@ -471,8 +654,9 @@ impl Delta {
                     if let Some(start) = self.start {
                         self.lap.push((1.0, crossed - start));
                         if self.best.last().is_none_or(|b| crossed - start < b.1) {
-                            self.best = std::mem::take(&mut self.lap);
+                            self.best = self.lap.clone();
                         }
+                        self.last = std::mem::take(&mut self.lap);
                     }
                     self.start = Some(crossed);
                     self.lap = vec![(0.0, 0.0)];
@@ -486,10 +670,11 @@ impl Delta {
         self.prev = Some((t.pct, t.time));
     }
 
-    pub fn now(&self) -> Option<f64> {
+    pub fn now(&self, against_last: bool) -> Option<f64> {
         let ((pct, time), start) = (self.prev?, self.start?);
-        let i = self.best.partition_point(|b| b.0 <= pct);
-        let (a, b) = (self.best.get(i.checked_sub(1)?)?, self.best.get(i)?);
+        let lap = if against_last { &self.last } else { &self.best };
+        let i = lap.partition_point(|b| b.0 <= pct);
+        let (a, b) = (lap.get(i.checked_sub(1)?)?, lap.get(i)?);
         Some(time - start - (a.1 + (b.1 - a.1) * (pct - a.0) / (b.0 - a.0)))
     }
 }
@@ -500,6 +685,7 @@ pub struct Shift {
     pub lights: usize,
     pub flash: bool,
     pub pct: f64,
+    pub top: f64, // giro em que o anel fica cheio
 }
 
 pub fn shift(t: &Frame, s: &Session) -> Shift {
@@ -515,30 +701,31 @@ pub fn shift(t: &Frame, s: &Session) -> Shift {
         lights: ((t.rpm - from) / (to - from) * 12.0).round().clamp(0.0, 12.0) as usize,
         flash: t.rpm >= blink,
         pct: (t.rpm / blink).clamp(0.0, 1.0),
+        top: blink,
     }
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Flag {
-    pub text: &'static str,
+    pub kind: usize, // o texto está em lang.rs, nesta ordem
     pub bg: u32,
     pub fg: u32,
 }
 
 pub fn flag(bits: u32) -> Option<&'static Flag> {
-    const fn f(text: &'static str, bg: u32, fg: u32) -> Flag {
-        Flag { text, bg, fg }
+    const fn f(kind: usize, bg: u32, fg: u32) -> Flag {
+        Flag { kind, bg, fg }
     }
-    static FLAGS: [(u32, Flag); 8] = [
+    static FLAGS: [(u32, Flag); 7] = [
         // da mais grave para a menos grave
-        (0x20000 | 0x10000, f("Preta", 0x111111, 0xffffff)),
-        (0x100000, f("Reparo", 0x111111, 0xff8a1f)),
-        (0x10, f("Vermelha", 0xff1f1f, 0xffffff)),
-        (0x1, f("Quadriculada", 0xffffff, 0x111111)),
-        (0x8 | 0x100 | 0x4000 | 0x8000, f("Amarela", 0xffe400, 0x111111)),
-        (0x20, f("Azul", 0x1f6bff, 0xffffff)),
-        (0x2, f("Última volta", 0xffffff, 0x111111)),
-        (0x4 | 0x400, f("Verde", 0x09cf2e, 0x04240a)),
+        (0x20000 | 0x10000, f(0, 0x2a2a2a, 0xffffff)),
+        (0x100000, f(1, 0x2a2a2a, 0xff8a1f)),
+        (0x10, f(2, 0xe02b20, 0xffffff)),
+        (0x1, f(3, 0xffffff, 0x111111)),
+        (0x8 | 0x100 | 0x4000 | 0x8000, f(4, 0xf6c915, 0x111111)),
+        (0x20, f(5, 0x2468d8, 0xffffff)),
+        (0x2, f(6, 0xffffff, 0x111111)),
+        // verde é o normal: não ocupa a tela
     ];
     FLAGS.iter().find(|(mask, _)| bits & mask != 0).map(|x| &x.1)
 }

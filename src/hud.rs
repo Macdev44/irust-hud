@@ -1,51 +1,82 @@
 //! Junta os cálculos no que a tela mostra.
-use crate::logic::*;
-use std::collections::VecDeque;
+use crate::{demo, lang, logic::*, options, track::{self, Track}};
+use std::{collections::VecDeque, path::PathBuf};
 
-pub const TRACE: usize = 170; // quadros no gráfico dos pedais
+pub const TRACE: usize = 170 * 3; // quadros guardados para o gráfico dos pedais
 
 #[derive(Default)]
 pub struct Hud {
     radar_state: Radar,
     fuel_use: Fuel,
     delta_state: Delta,
+    pub fastest: Fastest,
     key: String,
-    count: usize,
+    pub count: usize, // quadros recebidos
+    maps: Option<PathBuf>, // pasta dos mapas; None = não guarda
+    pub preview: bool,     // corrida simulada: mostra até o que só apareceria no box
     // a cada quadro
     pub frame: Frame,
     pub shift: Option<Shift>,
     pub radar: RadarView,
     pub delta: Option<f64>,
-    pub delta_label: &'static str,
     pub trace: VecDeque<(f32, f32)>,
     pub sectors: Sectors,
     pub sector_count: usize,
+    pub map: Track,
+    pub dots: Vec<Dot>,
+    pub laps: Laps,
+    pub incident_limit: i32,
+    pub pit_limit: f64,
+    pub box_m: f64, // metros até a minha vaga; negativo = já passou
     // algumas vezes por segundo
+    pub kind: &'static str, // para as opções: "practice", "qualify", "race" ou nada, se o jogo não disse
     pub title: String,
     pub progress: String,
     pub race: bool,
     pub flag: Option<&'static Flag>,
     pub standings: Vec<Row>,
     pub relative: Vec<Row>,
+    pub field: Option<f64>,
+    pub left: (&'static str, String), // o que falta: "voltas restantes" ou "tempo restante"
+    pub usage: [Option<f64>; 3],  // litros por volta: média, última, maior
     pub fuel_laps: Option<f64>,
     pub fuel_margin: Option<f64>,
 }
 
 impl Hud {
+    pub fn new(maps: PathBuf) -> Self {
+        Self { maps: Some(maps), ..Self::default() }
+    }
+
+    /// Para o Settings fora do carro: a corrida simulada já com algumas voltas dadas.
+    pub fn demo(s: &Session) -> Self {
+        let mut hud = Self { preview: true, ..Self::default() };
+        (0..demo::START as usize * 10).for_each(|i| hud.update(demo::frame(i as f64 / 10.0), s));
+        hud
+    }
+
     pub fn update(&mut self, t: Frame, s: &Session) {
         if s.key != self.key {
             // outro carro ou outra pista: consumo, setores e volta de referência antigos não valem
-            *self = Hud { key: s.key.clone(), ..Hud::default() };
+            let maps = self.maps.take();
+            let map = Track::of(maps.as_deref(), s);
+            *self = Hud { key: s.key.clone(), maps, map, preview: self.preview, ..Hud::default() };
         }
         self.fuel_use.update(&t);
         self.sectors.update(&t, s);
         self.delta_state.update(&t);
+        self.fastest.update(&t, s);
+        self.laps.update(&t);
+        if self.map.update(&t, s) && let Some(dir) = &self.maps {
+            self.map.save(&track::file(dir, s));
+        }
+        self.dots = dots(&t, s);
+        self.box_m = wrap(s.box_pct - t.pct) * s.track_len;
         self.shift = Some(shift(&t, s));
         self.radar = self.radar_state.update(&t, s);
-        (self.delta, self.delta_label) = match (t.delta, self.delta_state.now()) {
-            (Some(d), _) => (Some(d), "vs. sua melhor volta"),
-            (_, Some(d)) => (Some(d), "vs. sua melhor volta de hoje"),
-            _ => (None, "complete uma volta para comparar"),
+        self.delta = match options::get("delta.versus") {
+            0.0 => t.delta.or(self.delta_state.now(false)), // o do iRacing só existe quando ele tem uma volta guardada
+            v => self.delta_state.now(v == 2.0),
         };
         self.trace.push_back((t.throttle as f32, t.brake as f32));
         if self.trace.len() > TRACE {
@@ -59,32 +90,49 @@ impl Hud {
     }
 
     fn slow(&mut self, s: &Session) {
-        let t = &self.frame;
+        let (t, w) = (&self.frame, lang::t());
         let kind = s.types.get(&t.session_num).map_or("", |x| x);
         self.title = match kind {
-            "Race" => "Corrida",
-            "Practice" => "Treino",
-            "Warmup" => "Aquecimento",
-            "Offline Testing" => "Teste",
-            k if k.contains("Qualify") => "Classificação",
+            "Race" => w.sessions[0],
+            "Practice" => w.sessions[1],
+            "Warmup" => w.sessions[2],
+            "Offline Testing" => w.sessions[3],
+            k if k.contains("Qualify") => w.sessions[4],
             k => k,
         }
         .into();
         self.race = is_race(t, s);
-        self.progress = if self.race && (1..32767).contains(&t.laps_total) {
-            format!("Volta {} / {}", t.lap.max(1), t.laps_total)
-        } else if t.time_remain < 604800.0 {
+        self.kind = match kind {
+            "" => "",
+            "Race" => "race",
+            k if k.contains("Qualify") => "qualify",
+            _ => "practice",
+        };
+        let to_go = laps_to_go(t, s);
+        let by_laps = self.race && (1..32767).contains(&t.laps_total); // muita corrida por voltas também tem um tempo máximo
+        let by_time = (0.0..604800.0).contains(&t.time_remain); // antes da largada vem -1
+        self.left = match to_go {
+            Some(n) if by_laps => (w.laps_left, format!("{:.0}", n.ceil())),
+            _ if by_time => (w.time_left, clock(t.time_remain)),
+            _ => (w.time_left, "–".into()),
+        };
+        self.progress = if by_laps {
+            format!("{} {}/{}", w.lap, t.lap.clamp(1, t.laps_total), t.laps_total)
+        } else if by_time {
             clock(t.time_remain)
         } else {
-            format!("Volta {}", t.lap)
+            format!("{} {}", w.lap, t.lap)
         };
         self.flag = flag(t.flags);
-        self.standings = standings(t, s);
-        self.relative = relative(t, s);
+        self.standings = standings(t, s, options::get("standings.shown") as usize, options::on("standings.leader"));
+        self.relative = relative(t, s, options::get("relative.side") as usize, options::on("relative.pit"));
         self.sector_count = s.sectors.len();
+        (self.incident_limit, self.pit_limit) = (s.incident_limit, s.pit_limit);
+        self.field = field_strength(t, s);
         let per_lap = self.fuel_use.per_lap();
+        self.usage = [per_lap, self.fuel_use.last(), self.fuel_use.most()];
         self.fuel_laps = per_lap.map(|p| t.fuel / p);
-        self.fuel_margin = per_lap.zip(laps_to_go(t, s)).map(|(p, laps)| t.fuel - p * laps);
+        self.fuel_margin = per_lap.zip(to_go).map(|(p, laps)| t.fuel - p * (laps + options::get("fuel.margin") as f64));
     }
 }
 
@@ -115,13 +163,41 @@ pub fn clock(sec: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::demo;
 
     #[test]
     fn textos() {
         assert_eq!([lap_time(94.9026), lap_time(59.9996), lap_time(-1.0)], ["1:34.903", "1:00.000", "–"]);
         assert_eq!([clock(65.9), clock(3725.0), clock(-3.0)], ["1:05", "1:02:05", "0:00"]);
         assert_eq!([signed(0.5, 2), signed(-1.25, 1), signed(-0.04, 1)], ["+0.50", "−1.2", "0.0"]);
+    }
+
+    #[test]
+    fn corrida_com_voltas_e_tempo_maximo_conta_voltas() {
+        let (s, base) = (demo::session(), demo::frame(0.0)); // volta 6 de 15
+        let left = |laps_total, time_remain| {
+            let mut hud = Hud::default();
+            hud.update(Frame { laps_total, time_remain, ..base.clone() }, &s);
+            (hud.left.0 == lang::t().laps_left, hud.left.1, hud.progress)
+        };
+        assert_eq!(left(15, 1200.0), (true, "10".into(), "Lap 6/15".into()));
+        assert_eq!(left(15, 604800.0), (true, "10".into(), "Lap 6/15".into()));
+        assert_eq!(left(5, 604800.0), (true, "0".into(), "Lap 5/5".into()), "depois da bandeirada");
+        assert_eq!(left(15, 200.0).1, "3", "o tempo acaba antes das voltas");
+        assert_eq!(left(32767, 1200.0), (false, "20:00".into(), "20:00".into()));
+        assert_eq!(left(32767, -1.0), (false, "–".into(), "Lap 6".into()));
+    }
+
+    // O programa passa horas na bandeja: a prévia do Settings não pode mostrar volta 40 de 15 nem tanque negativo.
+    #[test]
+    fn previa_vale_a_qualquer_hora() {
+        let s = demo::session();
+        let mut hud = Hud::demo(&s);
+        for i in 0..3 * 3600 * 10 {
+            hud.update(demo::frame(demo::clock(i as f64 / 10.0)), &s);
+            let t = &hud.frame;
+            assert!(t.fuel > 0.0 && t.lap <= t.laps_total && t.incidents < s.incident_limit, "em {i}: {} L, volta {}, {}x", t.fuel, t.lap, t.incidents);
+            assert!(hud.laps.list.iter().all(|l| l.number < t.lap), "volta que ainda não aconteceu em {i}");
+        }
     }
 
     // Dez minutos de corrida simulada pelo caminho inteiro.
@@ -139,8 +215,23 @@ mod tests {
         }
         assert!(sides.0 > 0 && sides.1 > 0);
         assert_eq!((hud.relative.len(), hud.standings.len(), hud.trace.len()), (7, 7, TRACE));
+        assert!(!hud.map.shape.is_empty() && hud.dots.len() == 14 && hud.dots[13].me);
+        assert_eq!(hud.laps.list.iter().map(|l| l.number).collect::<Vec<_>>(), [11, 10, 9, 8, 7, 6]);
+        assert_eq!((hud.kind, hud.standings[0].pos), ("race", 1));
         assert!((hud.fuel_use.per_lap().unwrap() - 1.1).abs() < 0.02 && hud.fuel_margin.unwrap() > 0.0);
-        assert_eq!((hud.title.as_str(), hud.progress.as_str()), ("Corrida", "Volta 12 / 15"));
+        assert_eq!((hud.title.as_str(), hud.progress.as_str()), ("Race", "Lap 12/15"));
+    }
+
+    #[test]
+    fn mapa_fica_guardado_para_a_proxima_sessao() {
+        let (dir, s) = (std::env::temp_dir().join("hud-iracing-teste-hud"), Session { key: "demo".into(), ..demo::session() });
+        let mut hud = Hud::new(dir.clone());
+        (0..200 * 60).for_each(|i| hud.update(demo::frame(i as f64 / 60.0), &s));
+        assert!(!hud.map.shape.is_empty());
+        let mut again = Hud::new(dir.clone());
+        again.update(demo::frame(0.0), &s);
+        assert!(!again.map.shape.is_empty(), "sem dar volta nenhuma");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     // O caso da corrida em Oulton: o iRacing não tem volta guardada e nunca informa o delta.
@@ -151,11 +242,9 @@ mod tests {
             for i in (from * 60.0) as usize..(to * 60.0) as usize {
                 hud.update(Frame { delta: None, ..demo::frame(i as f64 / 60.0) }, &s);
             }
-            (hud.delta, hud.delta_label)
+            hud.delta
         };
-        assert_eq!(run(0.0, 100.0), (None, "complete uma volta para comparar"));
-        let (delta, label) = run(100.0, 200.0);
-        assert_eq!(label, "vs. sua melhor volta de hoje");
-        assert!(delta.unwrap().abs() < 0.05, "mesmo ritmo, delta zero");
+        assert_eq!(run(0.0, 100.0), None);
+        assert!(run(100.0, 200.0).unwrap().abs() < 0.05, "mesmo ritmo, delta zero");
     }
 }
