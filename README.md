@@ -5,6 +5,9 @@
 
 ![The HUD in demo mode](previa.png)
 
+*Demo mode, with a simulated race. The pit block (58 / 60 km/h) is there for show: in the game it only appears in the pits.*<br>
+*Modo de demonstração, com uma corrida simulada. O bloco do box (58 / 60 km/h) está ali só para mostrar: no jogo ele só aparece no pit lane.*
+
 ## English
 
 Free, lightweight HUD for iRacing: a single `.exe` of about 1 MB, nothing to install. Written in Rust and drawn straight by the graphics card.
@@ -17,6 +20,8 @@ Free, lightweight HUD for iRacing: a single `.exe` of about 1 MB, nothing to ins
 
 Click the tray icon for **Settings** or **Close**. `Ctrl+Shift+H` also opens Settings: drag the blocks (near the middle of the screen or the edge of a neighbour they line up by themselves), resize them with the mouse wheel, and click one to see [what you can change](#what-you-can-change).
 
+Every change is saved right away and comes back the next time you open the program: positions, sizes, options and language. It lives in `%APPDATA%\HUD iRacing\layout.txt`, so replacing the `.exe` with a newer one keeps it.
+
 The program opens in English. **Settings** also has Portuguese, Spanish, French, Chinese, Hindi, Arabic and Bengali. Native speakers have not reviewed the translations yet: fixes are welcome in `src/lang.rs`.
 
 Windows may warn that the publisher is unknown, because the program has no paid digital signature.
@@ -25,11 +30,13 @@ Windows may warn that the publisher is unknown, because the program has no paid 
 
 On from the start:
 
-- **Radar**: whoever is beside you appears as a car, to scale, with a red warning that follows it. When someone is close ahead or behind, that end of your car glows red, stronger the closer they are.
-- **Delta**: the gap to your best lap, on a bar that fills green to the right when you gain time and red to the left when you lose it. If iRacing has no lap stored yet, the HUD uses your best since you opened it.
-- **Standings** and **Relative**: places gained, gaps, last lap and iRating. Whoever sets the fastest lap of the session (in their class) gets a purple name for the whole next lap. At the top of the standings, the lap and your incidents against the limit; a flag takes the place of the incidents.
+- **Radar**: whoever is beside you appears as a car, as far forward or back as they really are, with a red warning that follows it. When someone is close ahead or behind, that end of your car glows red, stronger the closer they are.
+- **Delta**: the gap to your best lap, on a bar that fills green to the right when you gain time and red to the left when you lose it. If iRacing has no lap stored yet, the HUD uses your best with that car and track since you opened it.
+- **Standings**: the leader and the drivers around you, in your class, with places gained, gap and last lap (best lap in practice and qualifying). At the top, the lap or the time left, and your incidents against the limit; a flag takes the place of the incidents.
+- **Relative**: whoever is around you on the track, with the gap and iRating.
+- In both, whoever sets the fastest lap of the session in their class gets a **purple name** until the end of the next lap, or until someone in the class beats it.
 - **Lap times** and sectors.
-- **Dashboard**: gear, speed, revs, shift lights, fuel, how many laps it lasts and how many are left over at the end. **Pedals** with a trace of the last seconds.
+- **Dashboard**: gear, speed, revs, shift lights, fuel, how many laps it lasts and, in a race, how much fuel will be left or missing at the finish. **Pedals** with a trace of the last seconds.
 - **Track map**: more than 460 iRacing layouts are built in, almost all with the pit lane from entry to exit, and show as soon as you get in the car. Cars in the pits are drawn on the pit lane. If a track is missing, the HUD draws it on your first full lap and keeps it for next time.
 - **Pit lane**: only shows in the pits, with your speed against the limit, the limiter and the distance to your box.
 
@@ -38,7 +45,7 @@ Turn on in Settings if you like:
 - **Fuel**: average, last lap and highest use, how many laps each one gives and how much is spare or missing for the finish.
 - **Weather**: dry or wet track, rain, temperatures and where the wind comes from relative to the car.
 - **Last laps**: time, gap to the best and incidents of each one.
-- **Session**: laps or time left, time of day at the track and strength of field.
+- **Session**: your incidents against the limit, laps or time left, time of day at the track and strength of field.
 
 ### What you can change
 
@@ -48,7 +55,7 @@ Every block has size, background opacity (except the radar and the map, which ha
 |---|---|
 | Radar | how many metres away it warns (10 to 40), red warning, cars ahead and behind |
 | Standings | how many drivers, places gained, gap to you or to the leader, lap time, iRating |
-| Delta | compare with the best lap, today's best or the last one; how many seconds fill the bar; decimals; number below, above or hidden; length |
+| Delta | compare with the best lap, today's best (since you opened the HUD) or the last one; how many seconds fill the bar; decimals; number below, above or hidden; length |
 | Lap times | last lap, best lap, sectors |
 | Relative | how many cars each side, iRating, lap time, cars in the pits |
 | Pedals | trace and how many seconds it shows, clutch |
@@ -60,7 +67,7 @@ Every block has size, background opacity (except the radar and the map, which ha
 | Session | time of day, strength of field |
 | Pit lane | limiter, distance to your box |
 
-**General** has the language and the units (km/h, litres and °C, or mph, gallons and °F).
+**General** has the language, the units (km/h, litres and °C, or mph, gallons and °F) and a switch for the automatic alignment.
 
 ### Finding setups
 
@@ -92,7 +99,7 @@ cargo test
 cargo build --release
 ```
 
-`tools/maps.py` rebuilds the maps and pit lanes when iRacing releases new tracks.
+`tools/maps.py` (Python with numpy) rebuilds the maps and pit lanes when iRacing releases new tracks.
 
 The HUD only reads the shared memory that iRacing itself publishes for other programs. It does not change the game and does not use the internet: only your browser does, when you click a site on the setups page, and that site gets the car and track names.
 
@@ -106,11 +113,13 @@ HUD grátis e leve para o iRacing: um `.exe` de cerca de 1 MB, sem instalar nada
 
 ### Usar
 
-1. Baixe o `HUD-iRacing.exe` em **Releases** e abra. Ele fica na bandeja do Windows, nos ícones ocultos.
+1. Baixe o `HUD-iRacing.exe` em [**Releases**](https://github.com/Macdev44/hud-iracing/releases/latest) e abra. Ele fica na bandeja do Windows, nos ícones ocultos.
 2. Deixe o iRacing em janela sem borda (*Borderless*). Em tela cheia exclusiva nenhum HUD externo aparece.
 3. Entre no carro: o HUD aparece sozinho. Saiu do carro, ele some.
 
 Clique no ícone da bandeja para abrir **Settings** ou **Close**. `Ctrl+Shift+H` também abre o Settings: arraste os blocos (perto do meio da tela ou da borda de um vizinho, eles se alinham sozinhos), mude o tamanho com a roda do mouse e clique num deles para ver [o que dá para ajustar](#o-que-dá-para-ajustar).
+
+Cada mudança é salva na hora e volta quando você abre o programa de novo: posições, tamanhos, opções e idioma. Fica em `%APPDATA%\HUD iRacing\layout.txt`, então trocar o `.exe` por um mais novo não apaga nada.
 
 O programa abre em inglês. Em **Settings** dá para trocar para português, espanhol, francês, chinês, hindi, árabe ou bengali. As traduções ainda não foram revisadas por falantes nativos: correções são bem-vindas em `src/lang.rs`.
 
@@ -120,11 +129,13 @@ O Windows pode avisar que o programa é de editor desconhecido, porque ele não 
 
 Já vem ligado:
 
-- **Radar**: quem está ao seu lado aparece como um carro, em escala, com um aviso vermelho que o acompanha. Com alguém perto à frente ou atrás, essa ponta do seu carro fica vermelha, mais forte quanto mais perto.
-- **Delta**: diferença para a sua melhor volta, numa barra que enche de verde para a direita quando você ganha tempo e de vermelho para a esquerda quando perde. Se o iRacing ainda não tem uma guardada, o HUD usa a melhor que você fez desde que abriu.
-- **Classificação** e **Relative**: posições ganhas, intervalos, última volta e iRating. Quem faz a volta mais rápida da sessão (na classe dele) fica com o nome roxo durante a volta seguinte. No alto da classificação, a volta e os seus incidentes contra o limite; se houver bandeira, ela toma o lugar dos incidentes.
+- **Radar**: quem está ao seu lado aparece como um carro, tão à frente ou atrás quanto está de verdade, com um aviso vermelho que o acompanha. Com alguém perto à frente ou atrás, essa ponta do seu carro fica vermelha, mais forte quanto mais perto.
+- **Delta**: diferença para a sua melhor volta, numa barra que enche de verde para a direita quando você ganha tempo e de vermelho para a esquerda quando perde. Se o iRacing ainda não tem uma guardada, o HUD usa a melhor que você fez com esse carro e nessa pista desde que ele abriu.
+- **Classificação**: o líder e quem está perto de você, na sua classe, com posições ganhas, diferença e última volta (melhor volta no treino e na classificação). No alto, a volta ou o tempo que falta, e os seus incidentes contra o limite; se houver bandeira, ela toma o lugar dos incidentes.
+- **Relative**: quem está perto de você na pista, com a diferença e o iRating.
+- Nos dois, quem faz a volta mais rápida da sessão na classe dele fica com o **nome roxo** até o fim da volta seguinte, ou até alguém da classe bater o tempo.
 - **Tempos** e setores.
-- **Painel**: marcha, velocidade, giro, luzes de troca, combustível, quantas voltas ele rende e quantas sobram no fim. **Pedais** com o traço dos últimos segundos.
+- **Painel**: marcha, velocidade, giro, luzes de troca, combustível, quantas voltas ele rende e, na corrida, quanto combustível vai sobrar ou faltar no fim. **Pedais** com o traço dos últimos segundos.
 - **Mapa da pista**: mais de 460 traçados do iRacing já vêm no programa, quase todos com o pit da entrada até a saída, e aparecem assim que você entra no carro. Quem está no box aparece no pit. Numa pista que falte, o HUD desenha o traçado na sua primeira volta completa e guarda para as próximas vezes.
 - **Box**: só aparece no pit lane, com a velocidade contra o limite, o limitador e a distância até a sua vaga.
 
@@ -133,7 +144,7 @@ Para ligar no Settings, se quiser:
 - **Combustível**: consumo médio, da última volta e o maior, quantas voltas cada um rende e quanto sobra ou falta para o fim.
 - **Clima**: pista seca ou molhada, chuva, temperaturas e de onde vem o vento em relação ao carro.
 - **Últimas voltas**: o tempo, a diferença para a melhor e os incidentes de cada uma.
-- **Sessão**: voltas ou tempo restante, hora na pista e força do grid.
+- **Sessão**: os seus incidentes contra o limite, voltas ou tempo restante, hora na pista e força do grid.
 
 ### O que dá para ajustar
 
@@ -143,7 +154,7 @@ Todo bloco tem tamanho, transparência do fundo (menos o radar e o mapa, que nã
 |---|---|
 | Radar | a partir de quantos metros avisa (10 a 40), aviso vermelho, carros à frente e atrás |
 | Classificação | quantos pilotos, posições ganhas, diferença para você ou para o líder, tempo de volta, iRating |
-| Delta | comparar com a melhor volta, a melhor de hoje ou a última; quantos segundos enchem a barra; casas decimais; número embaixo, em cima ou escondido; comprimento |
+| Delta | comparar com a melhor volta, a melhor de hoje (desde que o HUD abriu) ou a última; quantos segundos enchem a barra; casas decimais; número embaixo, em cima ou escondido; comprimento |
 | Tempos | última volta, melhor volta, setores |
 | Relative | quantos carros para cada lado, iRating, tempo de volta, carros no box |
 | Pedais | gráfico e quantos segundos ele mostra, embreagem |
@@ -155,7 +166,7 @@ Todo bloco tem tamanho, transparência do fundo (menos o radar e o mapa, que nã
 | Sessão | hora na pista, força do grid |
 | Box | limitador, distância até a vaga |
 
-Em **Geral** ficam o idioma e as unidades (km/h, litros e °C, ou mph, galões e °F).
+Em **Geral** ficam o idioma, as unidades (km/h, litros e °C, ou mph, galões e °F) e a chave do alinhamento automático.
 
 ### Procurar setups
 
@@ -185,7 +196,7 @@ cargo test
 cargo build --release
 ```
 
-`tools/maps.py` refaz os mapas e os pits quando o iRacing lança pistas novas.
+`tools/maps.py` (Python com numpy) refaz os mapas e os pits quando o iRacing lança pistas novas.
 
 O HUD só lê a memória compartilhada que o próprio iRacing publica para programas externos. Ele não altera o jogo e não usa a internet: só o seu navegador, quando você clica num site da página de setups, que recebe o nome do carro e da pista.
 
