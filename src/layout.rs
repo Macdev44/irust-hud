@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn opcoes_ficam_no_mesmo_arquivo_e_bloco_que_cresce_continua_na_tela() {
-        let (path, screen) = (std::env::temp_dir().join("hud-iracing-teste-opcoes.txt"), (1920.0, 1080.0));
+        let (path, screen) = (std::env::temp_dir().join("irust-teste-opcoes.txt"), (1920.0, 1080.0));
         std::fs::write(&path, "relative 24 860 1 1\ndelta 5 6 1.5 0\n").unwrap(); // arquivo da versão 2.0
         let mut a = Layout::load(path.clone());
         assert_eq!((a.place(4, screen).y, options::get("relative.side")), (860.0, 3.0));
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn guarda_e_recupera_posicoes() {
-        let path = std::env::temp_dir().join("hud-iracing-teste-layout.txt");
+        let path = std::env::temp_dir().join("irust-teste-layout.txt");
         let screen = (1920.0, 1080.0);
         let _ = std::fs::remove_file(&path);
         let mut a = Layout::load(path.clone());

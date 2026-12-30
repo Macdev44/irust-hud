@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn mapa_fica_guardado_para_a_proxima_sessao() {
-        let (dir, s) = (std::env::temp_dir().join("hud-iracing-teste-hud"), Session { key: "demo".into(), ..demo::session() });
+        let (dir, s) = (std::env::temp_dir().join("irust-teste-hud"), Session { key: "demo".into(), ..demo::session() });
         let mut hud = Hud::new(dir.clone());
         (0..200 * 60).for_each(|i| hud.update(demo::frame(i as f64 / 60.0), &s));
         assert!(!hud.map.shape.is_empty());

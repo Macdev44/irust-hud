@@ -1,4 +1,4 @@
-# HUD iRacing
+# iRust
 
 - 🇺🇸 **[English](#english)**: [Getting started](#getting-started) · [What it shows](#what-it-shows) · [What you can change](#what-you-can-change) · [Finding setups](#finding-setups) · [What the radar cannot know](#what-the-radar-cannot-know) · [If something goes wrong](#if-something-goes-wrong) · [Building](#building) · [License](#license)
 - 🇧🇷 **[Português](#português)**: [Usar](#usar) · [O que mostra](#o-que-mostra) · [O que dá para ajustar](#o-que-dá-para-ajustar) · [Procurar setups](#procurar-setups) · [O limite do radar](#o-limite-do-radar) · [Se algo sair errado](#se-algo-sair-errado) · [Compilar](#compilar) · [Licença](#licença)
@@ -14,13 +14,13 @@ Free, lightweight HUD for iRacing: a single `.exe` of about 1 MB, nothing to ins
 
 ### Getting started
 
-1. Download `HUD-iRacing.exe` from [**Releases**](https://github.com/Macdev44/hud-iracing/releases/latest) and open it. It sits in the Windows tray, among the hidden icons.
+1. Download `iRust.exe` from [**Releases**](https://github.com/Macdev44/irust-hud/releases/latest) and open it. It sits in the Windows tray, among the hidden icons.
 2. Run iRacing in *Borderless* mode. No external HUD shows up over exclusive full screen.
 3. Get in the car and the HUD appears by itself. Get out and it goes away.
 
 Click the tray icon for **Settings** or **Close**. `Ctrl+Shift+H` also opens Settings: drag the blocks (near the middle of the screen or the edge of a neighbour they line up by themselves), resize them with the mouse wheel, and click one to see [what you can change](#what-you-can-change).
 
-Every change is saved right away and comes back the next time you open the program: positions, sizes, options and language. It lives in `%APPDATA%\HUD iRacing\layout.txt`, so replacing the `.exe` with a newer one keeps it.
+Every change is saved right away and comes back the next time you open the program: positions, sizes, options and language. It lives in `%APPDATA%\iRust\layout.txt`, so replacing the `.exe` with a newer one keeps it. If you used it back when it was called HUD iRacing, your settings come along.
 
 The program opens in English. **Settings** also has Portuguese, Spanish, French, Chinese, Hindi, Arabic and Bengali. Native speakers have not reviewed the translations yet: fixes are welcome in `src/lang.rs`.
 
@@ -30,7 +30,7 @@ Windows may warn that the publisher is unknown, because the program has no paid 
 
 On from the start:
 
-- **Radar**: whoever is beside you appears as a car, as far forward or back as they really are, with a red warning that follows it. When someone is close ahead or behind, that end of your car glows red, stronger the closer they are.
+- **Radar**: whoever is beside you appears as a car, as far forward or back as they really are, with a warning that follows it. When someone is close ahead or behind, that end of your car lights up: yellow at first, turning red as they get closer. With nobody near, the radar is not on the screen.
 - **Delta**: the gap to your best lap, on a bar that fills green to the right when you gain time and red to the left when you lose it. If iRacing has no lap stored yet, the HUD uses your best with that car and track since you opened it.
 - **Standings**: the leader and the drivers around you, in your class, with places gained, gap and last lap (best lap in practice and qualifying). At the top, the lap or the time left, and your incidents against the limit; a flag takes the place of the incidents.
 - **Relative**: whoever is around you on the track, with the gap and iRating.
@@ -53,7 +53,7 @@ Every block has size, background opacity (except the radar and the map, which ha
 
 | Block | Options |
 |---|---|
-| Radar | how many metres away it warns (10 to 40), red warning, cars ahead and behind |
+| Radar | how many metres away it warns (8 to 40), proximity warning, cars ahead and behind |
 | Standings | how many drivers, places gained, gap to you or to the leader, lap time, iRating |
 | Delta | compare with the best lap, today's best (since you opened the HUD) or the last one; how many seconds fill the bar; decimals; number below, above or hidden; length |
 | Lap times | last lap, best lap, sectors |
@@ -86,9 +86,9 @@ iRacing does not tell other programs where cars are across the track. It gives t
 
 ### If something goes wrong
 
-- `HUD-iRacing.exe --demo` shows the HUD with a simulated race, without the game.
-- `HUD-iRacing.exe --gravar` writes what the game reported and what the radar drew to `%APPDATA%\HUD iRacing\radar.csv`. Attach that file when you report a radar problem.
-- Errors go to `%APPDATA%\HUD iRacing\hud.log`.
+- `iRust.exe --demo` shows the HUD with a simulated race, without the game.
+- `iRust.exe --gravar` writes what the game reported and what the radar drew to `%APPDATA%\iRust\radar.csv`. Attach that file when you report a radar problem.
+- Errors go to `%APPDATA%\iRust\hud.log`.
 
 ### Building
 
@@ -113,13 +113,13 @@ HUD grátis e leve para o iRacing: um `.exe` de cerca de 1 MB, sem instalar nada
 
 ### Usar
 
-1. Baixe o `HUD-iRacing.exe` em [**Releases**](https://github.com/Macdev44/hud-iracing/releases/latest) e abra. Ele fica na bandeja do Windows, nos ícones ocultos.
+1. Baixe o `iRust.exe` em [**Releases**](https://github.com/Macdev44/irust-hud/releases/latest) e abra. Ele fica na bandeja do Windows, nos ícones ocultos.
 2. Deixe o iRacing em janela sem borda (*Borderless*). Em tela cheia exclusiva nenhum HUD externo aparece.
 3. Entre no carro: o HUD aparece sozinho. Saiu do carro, ele some.
 
 Clique no ícone da bandeja para abrir **Settings** ou **Close**. `Ctrl+Shift+H` também abre o Settings: arraste os blocos (perto do meio da tela ou da borda de um vizinho, eles se alinham sozinhos), mude o tamanho com a roda do mouse e clique num deles para ver [o que dá para ajustar](#o-que-dá-para-ajustar).
 
-Cada mudança é salva na hora e volta quando você abre o programa de novo: posições, tamanhos, opções e idioma. Fica em `%APPDATA%\HUD iRacing\layout.txt`, então trocar o `.exe` por um mais novo não apaga nada.
+Cada mudança é salva na hora e volta quando você abre o programa de novo: posições, tamanhos, opções e idioma. Fica em `%APPDATA%\iRust\layout.txt`, então trocar o `.exe` por um mais novo não apaga nada. Se você usava quando ele se chamava HUD iRacing, seus ajustes vêm junto.
 
 O programa abre em inglês. Em **Settings** dá para trocar para português, espanhol, francês, chinês, hindi, árabe ou bengali. As traduções ainda não foram revisadas por falantes nativos: correções são bem-vindas em `src/lang.rs`.
 
@@ -129,7 +129,7 @@ O Windows pode avisar que o programa é de editor desconhecido, porque ele não 
 
 Já vem ligado:
 
-- **Radar**: quem está ao seu lado aparece como um carro, tão à frente ou atrás quanto está de verdade, com um aviso vermelho que o acompanha. Com alguém perto à frente ou atrás, essa ponta do seu carro fica vermelha, mais forte quanto mais perto.
+- **Radar**: quem está ao seu lado aparece como um carro, tão à frente ou atrás quanto está de verdade, com um aviso que o acompanha. Com alguém perto à frente ou atrás, essa ponta do seu carro acende: primeiro amarela, e vai ficando vermelha quanto mais perto. Sem ninguém por perto, o radar não fica na tela.
 - **Delta**: diferença para a sua melhor volta, numa barra que enche de verde para a direita quando você ganha tempo e de vermelho para a esquerda quando perde. Se o iRacing ainda não tem uma guardada, o HUD usa a melhor que você fez com esse carro e nessa pista desde que ele abriu.
 - **Classificação**: o líder e quem está perto de você, na sua classe, com posições ganhas, diferença e última volta (melhor volta no treino e na classificação). No alto, a volta ou o tempo que falta, e os seus incidentes contra o limite; se houver bandeira, ela toma o lugar dos incidentes.
 - **Relative**: quem está perto de você na pista, com a diferença e o iRating.
@@ -152,7 +152,7 @@ Todo bloco tem tamanho, transparência do fundo (menos o radar e o mapa, que nã
 
 | Bloco | Opções |
 |---|---|
-| Radar | a partir de quantos metros avisa (10 a 40), aviso vermelho, carros à frente e atrás |
+| Radar | a partir de quantos metros avisa (8 a 40), aviso de proximidade, carros à frente e atrás |
 | Classificação | quantos pilotos, posições ganhas, diferença para você ou para o líder, tempo de volta, iRating |
 | Delta | comparar com a melhor volta, a melhor de hoje (desde que o HUD abriu) ou a última; quantos segundos enchem a barra; casas decimais; número embaixo, em cima ou escondido; comprimento |
 | Tempos | última volta, melhor volta, setores |
@@ -183,9 +183,9 @@ O iRacing não informa a posição lateral dos outros carros. Ele diz a distânc
 
 ### Se algo sair errado
 
-- `HUD-iRacing.exe --demo` mostra o HUD com uma corrida simulada, sem o jogo.
-- `HUD-iRacing.exe --gravar` anota o que o jogo informou e o que o radar desenhou em `%APPDATA%\HUD iRacing\radar.csv`. Anexe esse arquivo ao relatar um erro do radar.
-- Erros ficam em `%APPDATA%\HUD iRacing\hud.log`.
+- `iRust.exe --demo` mostra o HUD com uma corrida simulada, sem o jogo.
+- `iRust.exe --gravar` anota o que o jogo informou e o que o radar desenhou em `%APPDATA%\iRust\radar.csv`. Anexe esse arquivo ao relatar um erro do radar.
+- Erros ficam em `%APPDATA%\iRust\hud.log`.
 
 ### Compilar
 

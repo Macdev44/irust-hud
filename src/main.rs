@@ -54,9 +54,17 @@ const SITES: [Site; 6] = [
 ];
 
 // ---------- arquivos ----------
-/// %APPDATA%\HUD iRacing
+/// %APPDATA%\iRust
 fn data_dir() -> PathBuf {
-    let dir = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("HUD iRacing");
+    folder(PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()))
+}
+
+/// Até a 2.1.0 o programa era HUD iRacing: a pasta antiga vira a nova, com tudo dentro. Se o Windows não deixar, segue nela.
+fn folder(home: PathBuf) -> PathBuf {
+    let (dir, old) = (home.join("iRust"), home.join("HUD iRacing"));
+    if !dir.exists() && old.exists() && fs::rename(&old, &dir).is_err() {
+        return old;
+    }
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -315,9 +323,9 @@ impl App {
             let icon = LoadImageW(Some(instance), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR)
                 .map(|h| HICON(h.0))
                 .or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: w!("HudIracing"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: w!("iRust"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
             let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-            let hwnd = CreateWindowExW(style, w!("HudIracing"), w!("HUD iRacing"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
+            let hwnd = CreateWindowExW(style, w!("iRust"), w!("iRust"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
             let hotkey = RegisterHotKey(Some(hwnd), HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, b'H' as u32).is_ok();
             let fake_session = demo::session();
@@ -355,7 +363,7 @@ impl App {
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO,
             uCallbackMessage: TRAY,
             hIcon: self.icon,
-            szTip: wide("HUD iRacing"),
+            szTip: wide("iRust"),
             szInfoTitle: wide(lang::t().hello[0]),
             szInfo: wide(lang::t().hello[1]),
             ..Default::default()
@@ -635,7 +643,7 @@ fn main() {
     let arg = |name: &str| std::env::args().any(|a| a == name);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _single = CreateMutexW(None, false, w!("Local\\HUD iRacing"));
+        let _single = CreateMutexW(None, false, w!("Local\\HUD iRacing")); // o nome antigo: assim a versão antiga e esta não abrem juntas
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
@@ -649,6 +657,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasta_do_nome_antigo_vem_junto() {
+        let home = std::env::temp_dir().join("irust-teste-pasta");
+        let _ = fs::remove_dir_all(&home);
+        let (new, old, saved) = (home.join("iRust"), home.join("HUD iRacing"), |dir: &PathBuf| fs::read_to_string(dir.join("layout.txt")).unwrap_or_default());
+        fs::create_dir_all(old.join("maps")).unwrap();
+        fs::write(old.join("layout.txt"), "radar 1 2 1 1").unwrap();
+        fs::write(old.join("maps/353.txt"), "mapa").unwrap();
+        assert_eq!(folder(home.clone()), new);
+        assert!(saved(&new) == "radar 1 2 1 1" && new.join("maps/353.txt").exists() && !old.exists());
+        fs::create_dir_all(&old).unwrap(); // a versão antiga foi aberta de novo: o que está salvo na nova não se perde
+        fs::write(old.join("layout.txt"), "outro").unwrap();
+        assert_eq!((folder(home.clone()), saved(&new)), (new, "radar 1 2 1 1".into()));
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(folder(home.clone()), home.join("iRust"), "primeira vez");
+        assert!(home.join("iRust").is_dir());
+        fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn filtro_dos_setups() {

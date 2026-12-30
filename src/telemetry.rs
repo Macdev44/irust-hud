@@ -179,6 +179,7 @@ fn decode(vars: &HashMap<String, Var>, data: &[u8]) -> Frame {
                 est: at("CarIdxEstTime", i),
                 in_world: at("CarIdxTrackSurface", i) != -1.0,
                 pit: at("CarIdxOnPitRoad", i) != 0.0,
+                parked: at("CarIdxTrackSurface", i) == 1.0,
                 pos: at("CarIdxClassPosition", i) as i32,
                 last: at("CarIdxLastLapTime", i),
                 best: at("CarIdxBestLapTime", i),
@@ -253,7 +254,7 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
 
-    const TEST_NAME: &str = "Local\\HudIracingTeste";
+    const TEST_NAME: &str = "Local\\IRustTeste";
     const VARS: [(&str, i32, i32, i32); 9] = [ // nome, tipo, posição, quantidade
         ("PlayerCarIdx", 2, 0, 1), ("IsOnTrack", 1, 4, 1), ("SessionTime", 5, 8, 1), ("SessionFlags", 3, 16, 1), ("Speed", 4, 20, 1),
         ("LapDeltaToBestLap", 4, 24, 1), ("LapDeltaToBestLap_OK", 1, 28, 1), ("CarIdxLapDistPct", 4, 32, 3), ("CarIdxTrackSurface", 2, 44, 3),
@@ -292,7 +293,7 @@ mod tests {
         put(mem, BUF + 20, &50f32.to_le_bytes());
         put(mem, BUF + 24, &(-0.25f32).to_le_bytes());
         put(mem, BUF + 36, &0.75f32.to_le_bytes());
-        put(mem, BUF + 44, &(-1i32).to_le_bytes());
+        [-1i32, 3, 1].iter().enumerate().for_each(|(i, v)| put(mem, BUF + 44 + i * 4, &v.to_le_bytes()));
         int(BUFS, 7);
         int(BUFS + 1, BUF as i32);
         int(BUFS + 4, 6);
@@ -301,7 +302,7 @@ mod tests {
         let mut t = Telemetry { name: TEST_NAME, ..Telemetry::new() };
         let f = t.poll().expect("primeiro quadro");
         assert_eq!((f.me, f.on_track, f.time, f.flags, f.speed, f.delta), (1, true, 12.5, 0x8000_0004, 50.0, None));
-        assert_eq!(f.cars.iter().map(|c| (c.pct, c.in_world)).collect::<Vec<_>>(), [(0.0, false), (0.75, true), (0.0, true)]);
+        assert_eq!(f.cars.iter().map(|c| (c.pct, c.in_world, c.parked)).collect::<Vec<_>>(), [(0.0, false, false), (0.75, true, false), (0.0, true, true)]);
         assert_eq!(t.session.as_ref().unwrap().cars[&1].name, "J. Silva");
         assert!(t.poll().is_none(), "o mesmo quadro não vem duas vezes");
 

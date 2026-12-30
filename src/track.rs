@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn guarda_e_le_o_mapa() {
-        let (track, dir) = (drive(1.2, 0.0), std::env::temp_dir().join("hud-iracing-teste-mapas"));
+        let (track, dir) = (drive(1.2, 0.0), std::env::temp_dir().join("irust-teste-mapas"));
         let path = file(&dir, &Session { key: "../7|mx5".into(), ..Session::default() });
         assert_eq!(path, dir.join("7.txt"));
         track.save(&path);

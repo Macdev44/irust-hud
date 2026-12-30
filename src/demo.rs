@@ -32,8 +32,8 @@ pub fn session() -> Session {
 fn offset(i: usize, sec: f64) -> f64 {
     match i {
         ME => 0.0,
-        5 => 17.0 * (sec / 4.0).sin(),              // briga comigo pela esquerda
-        6 => -9.0 + 13.0 * (sec / 6.5 + 2.0).sin(), // às vezes aparece pela direita
+        5 => 26.0 * (sec / 5.0).sin(),              // briga comigo pela esquerda
+        6 => -20.0 + 24.0 * (sec / 7.5 + 2.0).sin(), // às vezes aparece pela direita
         13 => 60.0 - TRACK,                         // retardatário logo à frente
         _ => (ME as f64 - i as f64) * if i < ME { 45.0 } else { 60.0 } + 6.0 * (sec / 9.0 + i as f64).sin(),
     }
@@ -103,6 +103,7 @@ pub fn frame(sec: f64) -> Frame {
             lap: *p as i32 + 1,
             est: p.fract() * LAP,
             in_world: true,
+            parked: false,
             pit: i == 11 && !(0.08..0.87).contains(&p.fract()),
             pos: pos.iter().filter(|q| *q > p).count() as i32 + 1,
             last: if quick(lap).0 == i { quick(lap).1 } else { 94.8 + (i * 37 % 100) as f64 / 80.0 },

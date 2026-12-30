@@ -1,10 +1,10 @@
 [package]
-name = "hud-iracing"
-version = "2.1.0"
+name = "irust"
+version = "2.1.1"
 edition = "2024"
 description = "Lightweight HUD for iRacing: radar, standings, relative, delta, track map, fuel, pedals and setup finder"
 license = "MIT"
-repository = "https://github.com/Macdev44/hud-iracing"
+repository = "https://github.com/Macdev44/irust-hud"
 
 [dependencies]
 windows-numerics = "0.101"

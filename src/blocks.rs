@@ -3,7 +3,7 @@ use crate::{
     gpu::{Align::*, Color, Font, Gpu, Rect, rect},
     hud::{Hud, lap_time, signed},
     lang,
-    logic::{CAR_M, Frame, Row},
+    logic::{CAR_M, Frame, Row, nearness},
     options::{get, on},
     style::*,
 };
@@ -85,37 +85,49 @@ fn good_if(ok: bool) -> Color {
 
 // ---------- radar ----------
 /// Carro, só quem está ao lado, que é quando o spotter diz onde ele está. De quem vem à frente ou atrás não se sabe o
-/// lado: ali fica vermelho, mais forte quanto mais perto.
+/// lado: aquela ponta acende, do amarelo ao vermelho quanto mais perto. Sem ninguém no alcance não há radar na tela.
 fn radar(g: &mut Gpu, hud: &Hud) -> Result<()> {
-    const RED: u32 = 0xf02318;
     const LANE: f32 = 26.0;
-    let (r, red, px) = (&hud.radar, on("radar.alert"), 7.0); // px: pixels por metro
+    let (r, alert, range, px) = (&hud.radar, on("radar.alert"), get("radar.range") as f64, 7.0); // px: pixels por metro
     let (cx, cy, w, h) = (75.0, 150.0, 7.0, CAR_M as f32 / 2.0 * px + 1.4); // meu carro: centro e meia medida
-    let ends = [-1.0, 1.0].map(|down| (down, if red && on("radar.ahead") { r.close(-down as f64, get("radar.range") as f64) as f32 } else { 0.0 }));
-    let cars: Vec<_> = r.cars.iter().filter(|c| c.shown > 0.0).map(|c| (cx + c.lane as f32 * LANE, cy - c.d as f32 * px, c.shown as f32)).collect();
+    let ends = [-1.0, 1.0].map(|down| {
+        let (near, part) = if alert && on("radar.ahead") { r.close(-down as f64, range) } else { (0.0, 0.0) };
+        let (c, a) = heat(near as f32);
+        (down, c, a * part as f32)
+    });
+    let cars: Vec<_> = r.cars.iter().filter(|c| c.shown > 0.0).map(|c| (cx + c.lane as f32 * LANE, cy - c.d as f32 * px, c.shown as f32, nearness(c.d, range) as f32)).collect();
     // Há alguém ao lado, mas não se sabe quem: o vermelho fica ali, sem carro.
     let unknown = [(r.left, -1), (r.right, 1)].into_iter().filter(|(n, side)| *n > 0 && !r.cars.iter().any(|c| c.beside && c.lane * side > 0));
-    let sides: Vec<_> = cars.iter().copied().chain(unknown.map(|(_, side)| (cx + side as f32 * LANE, cy, 1.0))).filter(|_| red).collect();
-    let most = ends.iter().map(|e| e.1).chain(cars.iter().chain(&sides).map(|c| c.2)).fold(0.0, f32::max);
+    let sides: Vec<_> = cars.iter().copied().chain(unknown.map(|(_, side)| (cx + side as f32 * LANE, cy, 1.0, 1.0))).filter(|_| alert).collect();
+    let most = ends.iter().map(|e| e.2).chain(cars.iter().chain(&sides).map(|c| c.2)).fold(0.0, f32::max);
     if most == 0.0 {
         return Ok(());
     }
-    for (down, a) in ends {
+    for (down, c, a) in ends {
         // Larga e baixa: é uma área, não o lugar do carro.
-        g.glow(rect(cx - 58.0, cy + down * (h + 24.0) - 30.0, 116.0, 60.0), (RED, a))?;
+        g.glow(rect(cx - 58.0, cy + down * (h + 24.0) - 30.0, 116.0, 60.0), (c, a))?;
     }
-    for &(x, y, a) in &sides {
+    for &(x, y, a, near) in &sides {
         // Mais forte quanto mais emparelhado.
-        g.glow(rect(x - 34.0, y - 52.0, 68.0, 104.0), (RED, a * (1.25 - (y - cy).abs() / px / 7.0).clamp(0.55, 1.0)))?;
+        g.glow(rect(x - 34.0, y - 52.0, 68.0, 104.0), (heat(near).0, a * (1.25 - (y - cy).abs() / px / 7.0).clamp(0.55, 1.0)))?;
     }
     let car = |g: &mut Gpu, x: f32, y: f32, c: u32, a: f32| -> Result<()> {
         g.fill(rect(x - w - 1.5, y - h - 1.0, w * 2.0 + 3.0, h * 2.0 + 3.5), 5.0, (0, 0.45 * a))?;
         g.fill(rect(x - w, y - h, w * 2.0, h * 2.0), 3.5, (c, a))
     };
-    for (x, y, a) in cars {
+    for (x, y, a, _) in cars {
         car(g, x, y, WHITE.0, a)?;
     }
-    car(g, cx, cy, 0x2fd10a, (most * 5.0).min(1.0)) // entra e sai aos poucos
+    car(g, cx, cy, 0x2fd10a, (most / FIRST).min(1.0)) // entra e sai junto com o aviso
+}
+
+const FIRST: f32 = 0.7; // a força do amarelo quando aparece
+/// A cor e a força do aviso para quem está a esta proximidade (0 a 1): entra amarelo e chega ao vermelho.
+fn heat(near: f32) -> Color {
+    let part = (near * 16.0).round() / 16.0; // poucos tons: cada cor guarda um pincel
+    let tint = |far: f32, close: f32| (far + (close - far) * part).round() as u32;
+    let rgb = tint(255.0, 240.0) << 16 | tint(208.0, 35.0) << 8 | tint(32.0, 24.0);
+    (rgb, (near * 8.0).min(1.0) * (FIRST + (1.0 - FIRST) * near))
 }
 
 // ---------- tabelas ----------
@@ -649,6 +661,16 @@ mod tests {
     use super::*;
     use crate::{demo, layout::Layout, options};
     use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+
+    #[test]
+    fn aviso_do_radar_vai_do_amarelo_ao_vermelho() {
+        let at = |d: f64| heat(nearness(d, 12.0) as f32);
+        let green = |d: f64| at(d).0 >> 8 & 0xff; // quanto menos verde, mais vermelho
+        assert_eq!(at(12.0).1, 0.0, "na beira do alcance ainda não há nada");
+        assert!(at(11.0).1 >= FIRST && green(11.0) > 180, "aparece já amarelo e visível: {:x?}", at(11.0));
+        assert!([11.0, 9.5, 8.0, 6.5, 5.0].windows(2).all(|d| green(d[0]) > green(d[1]) && at(d[0]).1 < at(d[1]).1), "mais vermelho e mais forte quanto mais perto");
+        assert_eq!(at(4.6), (0xf02318, 1.0), "colado");
+    }
 
     // Desenha tudo de verdade, em todas as línguas: nada pode falhar nem sair cortado.
     #[test]

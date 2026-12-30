@@ -24,7 +24,7 @@ fn frame(pcts: &[f64]) -> Frame {
         cars: pcts
             .iter()
             .enumerate()
-            .map(|(i, &pct)| CarFrame { pct, lap: 5, est: pct * 100.0, in_world: true, pit: false, pos: i as i32 + 1, last: 101.0, best: 100.0 + i as f64 })
+            .map(|(i, &pct)| CarFrame { pct, lap: 5, est: pct * 100.0, in_world: true, pit: false, parked: false, pos: i as i32 + 1, last: 101.0, best: 100.0 + i as f64 })
             .collect(),
         ..Frame::default()
     }
@@ -94,12 +94,12 @@ fn radar_carro_so_aparece_enquanto_o_spotter_avisa() {
 }
 
 #[test]
-fn radar_fica_vermelho_a_frente_e_atras_conforme_a_distancia() {
+fn radar_acende_a_frente_e_atras_conforme_a_distancia() {
     let red = |cars: &[f64]| {
         let pcts: Vec<f64> = std::iter::once(0.5).chain(cars.iter().map(|d| 0.5 + m(*d))).collect();
         let r = Radar::default().update(&frame(&pcts), &session(pcts.len()));
         assert!(r.cars.iter().all(|c| c.shown == 0.0), "sem lado não aparece carro");
-        (r.close(1.0, 20.0), r.close(-1.0, 20.0))
+        (r.close(1.0, 20.0).0, r.close(-1.0, 20.0).0)
     };
     assert_eq!(red(&[25.0, -21.0]), (0.0, 0.0), "fora do alcance");
     let (far, close) = (red(&[15.0]), red(&[8.0]));
@@ -117,8 +117,20 @@ fn radar_um_ao_lado_e_outro_a_frente() {
     radar.update(&f(1.0), &s);
     let r = radar.update(&f(2.0), &s);
     assert_eq!(r.cars.iter().map(|c| (c.id, c.shown)).collect::<Vec<_>>(), [(1, 1.0), (2, 0.0)]);
-    near(r.close(1.0, 20.0), (20.0 - 9.6) / (20.0 - CAR_M), 0.001);
-    assert_eq!(r.close(-1.0, 20.0), 0.0);
+    near(r.close(1.0, 20.0).0, (20.0 - 9.6) / (20.0 - CAR_M), 0.001);
+    assert_eq!(r.close(-1.0, 20.0), (0.0, 0.0));
+}
+
+// Quem emparelha some da ponta aos poucos, mas na cor da distância dele: sem um clarão amarelo no caminho.
+#[test]
+fn radar_quem_emparelha_apaga_na_ponta_sem_mudar_de_cor() {
+    let (mut radar, s) = (Radar::default(), session(2));
+    let mut end = |time, spotter| radar.update(&Frame { time, spotter, ..frame(&[0.5, 0.5 - m(4.5)]) }, &s).close(-1.0, 12.0);
+    assert_eq!(end(1.0, 1), (1.0, 1.0));
+    let (near_, part) = end(1.1, 2);
+    assert_eq!(near_, 1.0);
+    near(part, 0.5, 0.01);
+    assert_eq!(end(2.0, 2).1, 0.0);
 }
 
 #[test]
@@ -173,6 +185,16 @@ fn radar_ignora_box_fora_do_mundo_e_longe() {
     f.cars[1].pit = true;
     f.cars[2].in_world = false;
     assert_eq!(seen(&Radar::default().update(&f, &session(4))), []);
+}
+
+// No box, os vizinhos estacionados deixariam o radar aceso o tempo todo; quem passa andando pelo pit continua valendo.
+#[test]
+fn radar_ignora_quem_esta_parado_no_box() {
+    let mut f = Frame { on_pit: true, ..frame(&[0.5, 0.5 + m(8.0), 0.5 - m(8.0)]) };
+    f.cars.iter_mut().for_each(|c| (c.pit, c.parked) = (true, true));
+    assert_eq!(seen(&Radar::default().update(&f, &session(3))), []);
+    f.cars[2].parked = false;
+    assert_eq!(seen(&Radar::default().update(&f, &session(3))), [(2, 0)]);
 }
 
 // ---------- relative ----------

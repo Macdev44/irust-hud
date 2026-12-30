@@ -35,7 +35,7 @@ pub static OPTS: &[Opt] = &[
     switch("*.practice", |w| w.sessions[1], true),
     switch("*.qualify", |w| w.sessions[4], true),
     switch("*.race", |w| w.sessions[0], true),
-    number("radar.range", |w| w.range, 20.0, "m", &[10.0, 15.0, 20.0, 30.0, 40.0]),
+    number("radar.range", |w| w.range, 12.0, "m", &[8.0, 10.0, 12.0, 15.0, 20.0, 30.0, 40.0]),
     switch("radar.alert", |w| w.alert, true),
     switch("radar.ahead", |w| w.ahead, true),
     number("standings.shown", |w| w.shown, 7.0, "", &[3.0, 5.0, 7.0, 9.0, 11.0, 15.0]),
@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn muda_guarda_e_recupera() {
         load("");
-        assert_eq!((get("radar.range"), get("delta.background"), on("map.race")), (20.0, 90.0, true));
+        assert_eq!((get("radar.range"), get("delta.background"), on("map.race")), (12.0, 90.0, true));
         set("radar.range", 40.0);
         set("map.race", 0.0);
         set("delta.background", 0.0);
@@ -196,7 +196,7 @@ mod tests {
         load("radar.range 40");
         let o = find("radar.range").unwrap();
         assert_eq!((o.next("radar", 1), o.next("radar", -1), o.label("radar")), (None, Some(30.0), "40 m".into()));
-        load("radar.range 10");
+        load("radar.range 8");
         assert_eq!(o.next("radar", -1), None);
         load("");
     }

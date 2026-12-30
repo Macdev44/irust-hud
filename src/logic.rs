@@ -17,6 +17,7 @@ pub struct CarFrame {
     pub est: f64,
     pub in_world: bool,
     pub pit: bool,
+    pub parked: bool, // dentro do próprio box
     pub pos: i32,
     pub last: f64,
     pub best: f64,
@@ -251,12 +252,16 @@ pub struct RadarView {
 }
 
 impl RadarView {
-    /// Quão perto está o primeiro carro à frente (way 1) ou atrás (-1): 0 = a range metros ou mais, 1 = colado.
-    /// Quem está ao lado não conta.
-    pub fn close(&self, way: f64, range: f64) -> f64 {
-        let near = self.cars.iter().filter(|c| c.d * way >= BUMPER_M);
-        near.map(|c| (1.0 - c.shown) * ((range - c.d.abs()) / (range - CAR_M)).clamp(0.0, 1.0)).fold(0.0, f64::max)
+    /// Quão perto está o primeiro carro à frente (way 1) ou atrás (-1), e quanto ele conta: quem já aparece ao lado, nada.
+    pub fn close(&self, way: f64, range: f64) -> (f64, f64) {
+        let there = self.cars.iter().filter(|c| c.d * way >= BUMPER_M).map(|c| (nearness(c.d, range), 1.0 - c.shown));
+        there.fold((0.0, 0.0), |a, b| if b.0 * b.1 > a.0 * a.1 { b } else { a })
     }
+}
+
+/// 0 = a range metros ou mais, 1 = colado.
+pub fn nearness(d: f64, range: f64) -> f64 {
+    ((range - d.abs()) / (range - CAR_M)).clamp(0.0, 1.0)
 }
 
 impl Radar {
@@ -273,7 +278,7 @@ impl Radar {
         // Prazo longe demais: o relógio voltou, é outra sessão.
         self.sides.retain(|_, (_, until)| (t.time..=t.time + HOLD_S).contains(until));
         let mut list: Vec<RadarCar> = cars(t, s)
-            .filter(|(id, _, c)| *id != t.me && c.in_world && c.pit == t.on_pit)
+            .filter(|(id, _, c)| *id != t.me && c.in_world && !c.parked && c.pit == t.on_pit)
             .map(|(id, _, c)| RadarCar { id, d: wrap(c.pct - mine) * s.track_len, lane: self.sides.get(&id).map_or(0, |x| x.0), beside: false, shown: 0.0 })
             .filter(|c| c.d.abs() <= RADAR_M)
             .collect();
