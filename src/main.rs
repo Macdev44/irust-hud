@@ -8,6 +8,7 @@ mod lang;
 mod layout;
 mod logic;
 mod options;
+mod replay;
 mod style;
 mod telemetry;
 mod track;
@@ -536,12 +537,14 @@ impl App {
     fn paint(&self, g: &mut Gpu) -> Result<()> {
         let hud = if self.mode == Mode::Demo { &self.fake } else { &self.live };
         // No Settings aparece até o que está desligado nesta sessão, para dar para ajustar.
-        let now = |b: &Block| self.edit || hud.kind.is_empty() || options::on(&format!("{}.{}", b.id, hud.kind));
+        let now = |b: &Block| self.edit || (hud.has(b.id) && (hud.kind.is_empty() || options::on(&format!("{}.{}", b.id, hud.kind))));
         let shown = || (0..BLOCKS.len()).map(|i| (i, &BLOCKS[i], self.layout.place(i, self.screen()))).filter(|(_, b, p)| p.visible && now(b));
         let to = |g: &mut Gpu, b: &Block, p: Place| {
             g.origin(p.x * self.scale, p.y * self.scale, p.scale * self.scale);
             g.glass = options::get(&format!("{}.background", b.id)) / 100.0;
-            g.left = p.x + (b.size)().0 * p.scale / 2.0 < self.screen().0 / 2.0 - 1.0; // no meio exato, não
+            let off = p.x + (b.size)().0 * p.scale / 2.0 - self.screen().0 / 2.0;
+            g.side = if off.abs() <= 1.0 { 0.0 } else { off.signum() };
+            g.no_fuel = hud.frame.replay && !self.edit;
         };
         g.layer(self.edit, |g| {
             shown().try_for_each(|(_, b, p)| {
@@ -582,7 +585,8 @@ impl App {
     fn tick(&mut self) -> Result<bool> {
         let frame = self.telemetry.poll();
         let fresh = frame.is_some();
-        if let (Some(t), Some(s)) = (frame, &self.telemetry.session) {
+        if let (Some(mut t), Some(s)) = (frame, &self.telemetry.session) {
+            t.on_track |= t.replay && options::on("all.replay");
             self.seen = Some((Instant::now(), t.on_track));
             if t.on_track {
                 self.live.update(t, s);

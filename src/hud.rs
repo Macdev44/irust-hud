@@ -1,5 +1,5 @@
 //! Junta os cálculos no que a tela mostra.
-use crate::{demo, lang, logic::*, options, track::{self, Track}};
+use crate::{demo, lang, logic::*, options, replay::Replay, track::{self, Track}};
 use std::{collections::VecDeque, path::PathBuf};
 
 pub const TRACE: usize = 170 * 3; // quadros guardados para o gráfico dos pedais
@@ -8,6 +8,7 @@ pub const TRACE: usize = 170 * 3; // quadros guardados para o gráfico dos pedai
 pub struct Hud {
     radar_state: Radar,
     fuel_use: Fuel,
+    tape: Replay,
     delta_state: Delta,
     pub fastest: Fastest,
     key: String,
@@ -55,19 +56,32 @@ impl Hud {
         hud
     }
 
-    pub fn update(&mut self, t: Frame, s: &Session) {
-        if s.key != self.key {
-            // outro carro ou outra pista: consumo, setores e volta de referência antigos não valem
+    /// Se há o que mostrar neste bloco. Em replay não vêm combustível nem spotter, e o delta espera uma volta inteira.
+    pub fn has(&self, id: &str) -> bool {
+        !self.frame.replay || match id {
+            "radar" | "fuel" => false,
+            "delta" => self.delta.is_some(),
+            _ => true,
+        }
+    }
+
+    pub fn update(&mut self, mut t: Frame, s: &Session) {
+        let back = t.replay && (t.time < self.frame.time || t.session_num != self.frame.session_num);
+        if s.key != self.key || t.replay != self.frame.replay || back {
+            // outro carro, outra pista, ou o replay voltou: consumo, setores e volta de referência antigos não valem
             let maps = self.maps.take();
             let map = Track::of(maps.as_deref(), s);
             *self = Hud { key: s.key.clone(), maps, map, preview: self.preview, ..Hud::default() };
+        }
+        if t.replay {
+            self.tape.fill(&mut t, s);
         }
         self.fuel_use.update(&t);
         self.sectors.update(&t, s);
         self.delta_state.update(&t);
         self.fastest.update(&t, s);
         self.laps.update(&t);
-        if self.map.update(&t, s) && let Some(dir) = &self.maps {
+        if self.map.update(&t, s) && !t.replay && let Some(dir) = &self.maps {
             self.map.save(&track::file(dir, s));
         }
         self.dots = dots(&t, s);

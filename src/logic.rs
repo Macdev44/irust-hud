@@ -35,6 +35,7 @@ pub struct Frame {
     pub laps_total: i32,
     pub flags: u32,
     pub on_track: bool,
+    pub replay: bool,
     pub on_pit: bool,
     pub lap: i32,
     pub pct: f64,
@@ -90,6 +91,7 @@ pub struct Session {
     pub car: String,
     pub track: String,
     pub fixed_setup: bool, // a sessão só aceita o setup dela
+    pub replay: bool,      // um replay salvo, não uma sessão de verdade
     pub track_len: f64,
     pub est_lap: f64,
     pub lights: Rpm,
@@ -182,6 +184,7 @@ fn num(text: &str) -> f64 {
 pub fn parse_session(text: &str) -> Option<Session> {
     let int = |item: &Item, key: &str| num(item.get(key).unwrap_or(&"")) as i32;
     let float = |item: &Item, key: &str| num(item.get(key).unwrap_or(&""));
+    let real = |lap: f64| if lap > 1.0 { lap } else { 0.0 }; // em replay toda volta estimada vem como 1 segundo
     let text_of = |item: &Item, key: &str| item.get(key).unwrap_or(&"").to_string();
     let (weekend, driver) = (Section::new(text, "WeekendInfo"), Section::new(text, "DriverInfo"));
     let drivers = driver.list("Drivers");
@@ -192,8 +195,9 @@ pub fn parse_session(text: &str) -> Option<Session> {
         car: my("CarScreenName"),
         track: weekend.get("TrackDisplayName").into(),
         fixed_setup: num(weekend.inner("WeekendOptions", "IsFixedSetup")) != 0.0,
+        replay: weekend.get("SimMode") == "replay",
         track_len: num(weekend.get("TrackLength")) * 1000.0,
-        est_lap: num(driver.get("DriverCarEstLapTime")),
+        est_lap: real(num(driver.get("DriverCarEstLapTime"))),
         lights: Rpm {
             first: num(driver.get("DriverCarSLFirstRPM")),
             last: num(driver.get("DriverCarSLLastRPM")),
@@ -208,7 +212,7 @@ pub fn parse_session(text: &str) -> Option<Session> {
             .iter()
             .filter(|d| int(d, "CarIsPaceCar") == 0 && int(d, "IsSpectator") == 0)
             .map(|d| {
-                let car = Car { name: short_name(&text_of(d, "UserName")), ir: int(d, "IRating"), class: int(d, "CarClassID"), est: float(d, "CarClassEstLapTime") };
+                let car = Car { name: short_name(&text_of(d, "UserName")), ir: int(d, "IRating"), class: int(d, "CarClassID"), est: real(float(d, "CarClassEstLapTime")) };
                 (int(d, "CarIdx") as usize, car)
             })
             .collect(),
@@ -369,9 +373,15 @@ struct Gap {
     lap_time: f64,
 }
 
+/// Quanto dura uma volta. Quando o iRacing não estima, vale a minha melhor, a de alguém, ou um palpite pelo tamanho da pista.
+pub fn est_lap(t: &Frame, s: &Session) -> f64 {
+    let known = [s.est_lap, t.best, t.cars.iter().map(|c| c.best).filter(|b| *b > 0.0).fold(f64::INFINITY, f64::min)];
+    known.into_iter().find(|x| *x > 0.0 && x.is_finite()).unwrap_or(s.track_len / 40.0).max(1.0)
+}
+
 fn gap_to(t: &Frame, s: &Session, car: &Car, c: &CarFrame) -> Gap {
     let me = t.cars.get(t.me).cloned().unwrap_or_default();
-    let lap = s.cars.get(&t.me).map(|c| c.est).filter(|e| *e > 0.0).unwrap_or(s.est_lap).max(1.0);
+    let lap = s.cars.get(&t.me).map(|c| c.est).filter(|e| *e > 0.0).unwrap_or_else(|| est_lap(t, s)).max(1.0);
     let dp = wrap(c.pct - me.pct);
     let total = (c.lap - me.lap) as f64 + c.pct - me.pct;
     // O tempo estimado de cada classe usa a volta daquela classe; converte para a minha.

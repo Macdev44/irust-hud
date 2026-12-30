@@ -430,8 +430,14 @@ fn pedals(g: &mut Gpu, hud: &Hud) -> Result<()> {
 }
 
 const RING: f32 = 46.0;
+const FUEL_W: f32 = 136.0;
 fn cluster_width() -> f32 {
-    if on("cluster.fuel") { 388.0 } else { 252.0 }
+    252.0 + if on("cluster.fuel") { FUEL_W } else { 0.0 }
+}
+/// Em replay o combustível sai do desenho: quanto o painel encolhe, e quanto anda para continuar encostado no mesmo lado da tela.
+fn missing(g: &Gpu) -> (f32, f32) {
+    let less = if g.no_fuel && on("cluster.fuel") { FUEL_W } else { 0.0 };
+    (less, less * (g.side + 1.0) / 2.0)
 }
 /// A pílula tem a outra ponta redonda também: um pouco mais comprida, para a curva não cortar o que está escrito.
 fn cluster_size() -> (f32, f32) {
@@ -439,18 +445,19 @@ fn cluster_size() -> (f32, f32) {
 }
 /// Na forma automática, a ponta reta fica virada para a borda da tela: à esquerda, o mostrador passa para a direita.
 fn turned(g: &Gpu) -> bool {
-    g.left && !on("cluster.shape")
+    g.side < 0.0 && !on("cluster.shape")
 }
 /// O lugar de r, trocado de lado quando o painel vira. Só o lugar: o que está escrito continua se lendo igual.
 fn side(g: &Gpu, r: Rect) -> Rect {
-    if turned(g) { rect(cluster_width() - r.x - r.w, r.y, r.w, r.h) } else { r }
+    let (less, by) = missing(g);
+    rect(if turned(g) { cluster_width() - less - r.x - r.w } else { r.x + by }, r.y, r.w, r.h)
 }
 fn dial(g: &Gpu) -> (f32, f32) {
     (side(g, rect(58.0, 0.0, 0.0, 0.0)).x, 58.0)
 }
 /// Centro e raio de cada luz de troca. Acendem sempre da esquerda para a direita.
 fn light(g: &Gpu, i: usize) -> (f32, f32) {
-    let step = (cluster_width() - 149.3) / 11.0;
+    let step = (cluster_width() - missing(g).0 - 149.3) / 11.0;
     let i = if turned(g) { 11 - i } else { i };
     (side(g, rect(131.0 + i as f32 * step, 0.0, 0.0, 0.0)).x, (step * 0.36).min(5.0))
 }
@@ -472,7 +479,8 @@ fn cluster_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
     }
     let face = if red { ((0xc62a20, 0.94), (0xa81d15, 0.94)) } else { FACE };
     let corners = if on("cluster.shape") { [58.0; 4] } else if turned(g) { [RADIUS, 58.0, 58.0, RADIUS] } else { [58.0, RADIUS, RADIUS, 58.0] };
-    plate(g, rect(0.0, 0.0, cluster_size().0, 116.0), corners, face)?;
+    let (less, by) = missing(g);
+    plate(g, rect(by, 0.0, cluster_size().0 - less, 116.0), corners, face)?;
     let (x, y) = dial(g);
     g.ring((x, y), RING, 1.0, 5.0, (0, 0.45))?;
     g.dot(x, y + 1.5, 37.0, (0, 0.4))?;
@@ -484,7 +492,7 @@ fn cluster_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
     let (dim, top) = (if red { WHITE } else { DIM }, cluster_top());
     let unit = side(g, rect(127.0, 80.0 + top, 90.0, 20.0));
     g.text(speed().0, unit, SMALL, by_dial(g), dim)?;
-    if !on("cluster.fuel") {
+    if !on("cluster.fuel") || g.no_fuel {
         return Ok(());
     }
 
@@ -676,7 +684,7 @@ fn pit(g: &mut Gpu, hud: &Hud) -> Result<()> {
     let limiter = t.warnings & 0x10 != 0;
     let ahead = if t.on_pit { hud.box_m } else { 120.0 };
     let used = if on("pit.box") && (0.0..1000.0).contains(&ahead) { g.write(&format!("{} {ahead:.0} m", w.your_box), rect(120.0, 59.0, 124.0, 20.0), SMALL, Right, WHITE)? } else { 0.0 };
-    if !on("pit.limiter") {
+    if !on("pit.limiter") || t.replay { // em replay não se sabe se ele está ligado
         return Ok(());
     }
     g.text(w.limiter[limiter as usize], rect(16.0, 59.0, 222.0 - used, 20.0), SMALL, Left, if limiter { GOOD } else { DIM })
@@ -730,7 +738,7 @@ mod tests {
                     hud.fuel_margin = Some(if n < 4 { -101.5 } else { 101.5 });
                     hud.map.shape = if n == 3 { vec![] } else { shape.clone() };
                     let mut result = Ok(());
-                    gpu.left = round % 2 == 0;
+                    (gpu.side, gpu.no_fuel) = ([-1.0, 0.0, 1.0][round % 3], round % 5 == 0);
                     gpu.frame(false, |g| result = BLOCKS.iter().try_for_each(|b| (b.still)(g, hud).and_then(|_| (b.live)(g, hud))).and_then(|_| crate::paint_editor(g, (400.0, 400.0), (0.0, 0.0), round % (BLOCKS.len() + 2), &layout, (round % 4 > 0).then_some(&*s)))).unwrap();
                     result.unwrap();
                     // da próxima vez, outra página do Settings e outro valor em cada opção

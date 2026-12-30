@@ -67,7 +67,7 @@ Every block has size, background opacity (except the radar and the map, which ha
 | Session | time of day, strength of field |
 | Pit lane | limiter, distance to your box |
 
-**General** has the language, the units (km/h, litres and °C, or mph, gallons and °F) and a switch for the automatic alignment.
+**General** has the language, the units (km/h, litres and °C, or mph, gallons and °F), a switch for the automatic alignment and **Show in replays**, off by default: with it on, the HUD also shows when you open a saved replay in iRacing. Replays carry no fuel, no spotter and no limiter, so the radar, the fuel block, the fuel on the dashboard and the limiter stay hidden, and nothing seen in a replay is saved. It does not show when you rewind without leaving a live session.
 
 ### Finding setups
 
@@ -166,7 +166,7 @@ Todo bloco tem tamanho, transparência do fundo (menos o radar e o mapa, que nã
 | Sessão | hora na pista, força do grid |
 | Box | limitador, distância até a vaga |
 
-Em **Geral** ficam o idioma, as unidades (km/h, litros e °C, ou mph, galões e °F) e a chave do alinhamento automático.
+Em **Geral** ficam o idioma, as unidades (km/h, litros e °C, ou mph, galões e °F), a chave do alinhamento automático e **Mostrar em replays**, que vem desligada: com ela, o HUD também aparece quando você abre um replay salvo no iRacing. O replay não traz combustível, spotter nem limitador, então o radar, o bloco de combustível, o combustível do painel e o limitador ficam escondidos, e nada visto num replay é salvo. Ele não aparece quando você volta a gravação sem sair de uma sessão ao vivo.
 
 ### Procurar setups
 

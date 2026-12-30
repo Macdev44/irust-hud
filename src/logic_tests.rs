@@ -538,6 +538,9 @@ SplitTimeInfo:
     let free = parse_session(&text.replace("IncidentLimit: 17", "IncidentLimit: unlimited")).unwrap();
     assert_eq!(free.incident_limit, 0);
     assert!(!parse_session(&text.replace("IsFixedSetup: 1", "IsFixedSetup: 0")).unwrap().fixed_setup);
+    let tape = parse_session(&text.replace(" TrackID: 12\n", " TrackID: 12\n SimMode: replay\n").replace("98.5", "1.0000")).unwrap();
+    assert_eq!((tape.replay, tape.est_lap, tape.cars[&1].est), (true, 0.0, 0.0), "num replay salvo a volta estimada vem como 1 segundo");
+    assert!(!free.replay && !parse_session(&text.replace(" TrackID: 12\n", " TrackID: 12\n SimMode: full\n")).unwrap().replay);
     assert_eq!(setup_search(None), "iRacing%20setup");
     assert!(parse_session("lixo").is_none());
 }

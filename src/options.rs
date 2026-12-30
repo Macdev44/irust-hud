@@ -31,6 +31,7 @@ const fn choice(id: &'static str, name: Name, start: f32, words: fn(&'static Wor
 pub static OPTS: &[Opt] = &[
     choice("all.units", |w| w.units, 0.0, |w| &w.systems),
     switch("all.snap", |w| w.snap, true),
+    switch("all.replay", |w| w.replay, false),
     number("*.background", |w| w.background, 90.0, "%", &[0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0]),
     switch("*.practice", |w| w.sessions[1], true),
     switch("*.qualify", |w| w.sessions[4], true),

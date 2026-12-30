@@ -185,6 +185,7 @@ fn decode(vars: &HashMap<String, Var>, data: &[u8]) -> Frame {
                 best: at("CarIdxBestLapTime", i),
             })
             .collect(),
+        ..Frame::default()
     }
 }
 
@@ -243,8 +244,8 @@ impl Telemetry {
                 }
             }
         }
-        self.session.as_ref()?;
-        Some(decode(&map.vars, &data))
+        let replay = self.session.as_ref()?.replay;
+        Some(Frame { replay, ..decode(&map.vars, &data) })
     }
 }
 

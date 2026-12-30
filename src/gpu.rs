@@ -95,7 +95,8 @@ pub struct Gpu {
     formats: HashMap<(Font, Align), IDWriteTextFormat3>,
     layouts: HashMap<(String, Font, Align, u32), IDWriteTextLayout>,
     pub glass: f32, // opacidade do fundo dos painéis, 0 a 1
-    pub left: bool, // o bloco está na metade esquerda da tela
+    pub side: f32, // em que metade da tela o bloco está: -1 = esquerda, 0 = no meio exato, 1 = direita
+    pub no_fuel: bool, // em replay o combustível não vem
     #[cfg(test)]
     pub cut: Vec<String>, // textos que não couberam
 }
@@ -146,7 +147,8 @@ impl Gpu {
                 formats: HashMap::new(),
                 layouts: HashMap::new(),
                 glass: 1.0,
-                left: false,
+                side: 1.0,
+                no_fuel: false,
                 #[cfg(test)]
                 cut: vec![],
             })
