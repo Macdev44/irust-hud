@@ -1,6 +1,6 @@
 //! Os blocos do HUD: tamanho, lugar padrão e desenho de cada um. Medidas em pixels, com o bloco começando em (0, 0).
 use crate::{
-    gpu::{Align::*, Color, Font, Gpu, Rect, rect},
+    gpu::{Align::{self, *}, Color, Font, Gpu, Rect, rect},
     hud::{Hud, lap_time, signed},
     lang,
     logic::{CAR_M, Frame, Row, nearness},
@@ -264,9 +264,9 @@ fn relative(g: &mut Gpu, hud: &Hud) -> Result<()> {
     table(g, 6.0, ROW, &widths, &rows)
 }
 
-const LAPPED: Color = (0x7db7ea, 1.0);
+const LAPPED: Color = (0x2ea6ff, 1.0);
 const CLUTCH: Color = LAPPED;
-const LAPPING: Color = (0xf08d82, 1.0);
+const LAPPING: Color = (0xff7360, 1.0);
 
 /// Sem casa decimal a partir de 100, para caber no painel.
 fn short(n: f64) -> String {
@@ -429,15 +429,34 @@ fn pedals(g: &mut Gpu, hud: &Hud) -> Result<()> {
     Ok(())
 }
 
-const DIAL: (f32, f32) = (58.0, 58.0);
 const RING: f32 = 46.0;
-fn cluster_size() -> (f32, f32) {
-    (if on("cluster.fuel") { 388.0 } else { 252.0 }, 116.0)
+fn cluster_width() -> f32 {
+    if on("cluster.fuel") { 388.0 } else { 252.0 }
 }
-/// Centro e raio de cada luz de troca.
-fn light(i: usize) -> (f32, f32) {
-    let step = (cluster_size().0 - 149.3) / 11.0;
-    (131.0 + i as f32 * step, (step * 0.36).min(5.0))
+/// A pílula tem a outra ponta redonda também: um pouco mais comprida, para a curva não cortar o que está escrito.
+fn cluster_size() -> (f32, f32) {
+    (cluster_width() + if on("cluster.shape") { 24.0 } else { 0.0 }, 116.0)
+}
+/// Na forma automática, a ponta reta fica virada para a borda da tela: à esquerda, o mostrador passa para a direita.
+fn turned(g: &Gpu) -> bool {
+    g.left && !on("cluster.shape")
+}
+/// O lugar de r, trocado de lado quando o painel vira. Só o lugar: o que está escrito continua se lendo igual.
+fn side(g: &Gpu, r: Rect) -> Rect {
+    if turned(g) { rect(cluster_width() - r.x - r.w, r.y, r.w, r.h) } else { r }
+}
+fn dial(g: &Gpu) -> (f32, f32) {
+    (side(g, rect(58.0, 0.0, 0.0, 0.0)).x, 58.0)
+}
+/// Centro e raio de cada luz de troca. Acendem sempre da esquerda para a direita.
+fn light(g: &Gpu, i: usize) -> (f32, f32) {
+    let step = (cluster_width() - 149.3) / 11.0;
+    let i = if turned(g) { 11 - i } else { i };
+    (side(g, rect(131.0 + i as f32 * step, 0.0, 0.0, 0.0)).x, (step * 0.36).min(5.0))
+}
+/// A velocidade fica encostada no mostrador.
+fn by_dial(g: &Gpu) -> Align {
+    if turned(g) { Right } else { Left }
 }
 /// Sem as luzes, o resto sobe para o meio.
 fn cluster_top() -> f32 {
@@ -452,15 +471,19 @@ fn cluster_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
         g.glass = 1.0; // é um aviso: aparece mesmo com o fundo transparente
     }
     let face = if red { ((0xc62a20, 0.94), (0xa81d15, 0.94)) } else { FACE };
-    plate(g, rect(0.0, 0.0, cluster_size().0, 116.0), [58.0, RADIUS, RADIUS, 58.0], face)?;
-    g.ring(DIAL, RING, 1.0, 5.0, (0, 0.45))?;
-    g.dot(DIAL.0, DIAL.1 + 1.5, 37.0, (0, 0.4))?;
-    g.dot(DIAL.0, DIAL.1, 37.0, (0x2b2d30, 1.0))?;
-    for (x, r) in (0..12).map(light).filter(|_| on("cluster.lights")) {
+    let corners = if on("cluster.shape") { [58.0; 4] } else if turned(g) { [RADIUS, 58.0, 58.0, RADIUS] } else { [58.0, RADIUS, RADIUS, 58.0] };
+    plate(g, rect(0.0, 0.0, cluster_size().0, 116.0), corners, face)?;
+    let (x, y) = dial(g);
+    g.ring((x, y), RING, 1.0, 5.0, (0, 0.45))?;
+    g.dot(x, y + 1.5, 37.0, (0, 0.4))?;
+    g.dot(x, y, 37.0, (0x2b2d30, 1.0))?;
+    for i in 0..if on("cluster.lights") { 12 } else { 0 } {
+        let (x, r) = light(g, i);
         g.dot(x, 20.0, r, (0, 0.45))?;
     }
     let (dim, top) = (if red { WHITE } else { DIM }, cluster_top());
-    g.text(speed().0, rect(127.0, 80.0 + top, 90.0, 20.0), SMALL, Left, dim)?;
+    let unit = side(g, rect(127.0, 80.0 + top, 90.0, 20.0));
+    g.text(speed().0, unit, SMALL, by_dial(g), dim)?;
     if !on("cluster.fuel") {
         return Ok(());
     }
@@ -473,8 +496,9 @@ fn cluster_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
         (58.0, w.laps, or_dash(hud.fuel_laps, short), ink),
         (81.0, w.finish, or_dash(hud.fuel_margin.map(|m| m * k), |v| signed(v, if v.abs() < 100.0 { 1 } else { 0 })), hud.fuel_margin.map_or(WHITE, |m| good_if(m >= 0.0))),
     ] {
-        let used = g.write(&value, rect(246.0, y + top, 128.0, 23.0), BOLD, Right, if red { WHITE } else { ink })?;
-        g.text(name, rect(246.0, y + top, 122.0 - used, 23.0), SMALL, Left, dim)?;
+        let r = side(g, rect(246.0, y + top, 128.0, 23.0));
+        let used = g.write(&value, r, BOLD, Right, if red { WHITE } else { ink })?;
+        g.text(name, rect(r.x, r.y, 122.0 - used, 23.0), SMALL, Left, dim)?;
     }
     Ok(())
 }
@@ -482,15 +506,17 @@ fn cluster_base(g: &mut Gpu, hud: &Hud) -> Result<()> {
 fn cluster(g: &mut Gpu, hud: &Hud) -> Result<()> {
     let (t, Some(shift)) = (&hud.frame, hud.shift) else { return Ok(()) };
     let rev = match shift.lights { _ if shift.flash => WHITE, 10.. => BAD, 1.. => WARN, _ => WHITE };
-    g.ring(DIAL, RING, shift.pct as f32, 5.0, rev)?;
+    let (x, y) = dial(g);
+    g.ring((x, y), RING, shift.pct as f32, 5.0, rev)?;
     let gear = match t.gear { ..0 => "R".into(), 0 => "N".into(), n => n.to_string() };
-    g.text(&gear, rect(8.0, 7.0, 100.0, 100.0), Font(48, 750), Center, WHITE)?;
+    g.text(&gear, rect(x - 50.0, 7.0, 100.0, 100.0), Font(48, 750), Center, WHITE)?;
     let blink = shift.flash && (t.time * 7.0) as i64 % 2 == 0;
     for i in 0..if blink || !on("cluster.lights") { 0 } else { shift.lights } {
-        let (x, r) = light(i);
+        let (x, r) = light(g, i);
         g.dot(x, 20.0, r, match i { _ if shift.flash => WHITE, 0..6 => GOOD, 6..10 => WARN, _ => BAD })?;
     }
-    g.text(&format!("{:.0}", t.speed * speed().1), rect(125.0, 34.0 + cluster_top(), 112.0, 48.0), Font(42, 700), Left, WHITE)
+    let number = side(g, rect(125.0, 34.0 + cluster_top(), 112.0, 48.0));
+    g.text(&format!("{:.0}", t.speed * speed().1), number, Font(42, 700), by_dial(g), WHITE)
 }
 
 // ---------- extras ----------
@@ -704,6 +730,7 @@ mod tests {
                     hud.fuel_margin = Some(if n < 4 { -101.5 } else { 101.5 });
                     hud.map.shape = if n == 3 { vec![] } else { shape.clone() };
                     let mut result = Ok(());
+                    gpu.left = round % 2 == 0;
                     gpu.frame(false, |g| result = BLOCKS.iter().try_for_each(|b| (b.still)(g, hud).and_then(|_| (b.live)(g, hud))).and_then(|_| crate::paint_editor(g, (400.0, 400.0), (0.0, 0.0), round % (BLOCKS.len() + 2), &layout, (round % 4 > 0).then_some(&*s)))).unwrap();
                     result.unwrap();
                     // da próxima vez, outra página do Settings e outro valor em cada opção

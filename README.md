@@ -59,7 +59,7 @@ Every block has size, background opacity (except the radar and the map, which ha
 | Lap times | last lap, best lap, sectors |
 | Relative | how many cars each side, iRating, lap time, cars in the pits |
 | Pedals | trace and how many seconds it shows, clutch |
-| Dashboard | shift lights, red background when it is time to shift, fuel |
+| Dashboard | shape (automatic: the flat end always faces the edge of the screen; or pill), shift lights, red background when it is time to shift, fuel |
 | Track map | track width, car size, position number, cars in the pits |
 | Fuel | use per lap, spare laps |
 | Last laps | how many laps, incidents |
@@ -158,7 +158,7 @@ Todo bloco tem tamanho, transparência do fundo (menos o radar e o mapa, que nã
 | Tempos | última volta, melhor volta, setores |
 | Relative | quantos carros para cada lado, iRating, tempo de volta, carros no box |
 | Pedais | gráfico e quantos segundos ele mostra, embreagem |
-| Painel | luzes de troca, fundo vermelho na hora de trocar, combustível |
+| Painel | formato (automático: a ponta reta fica sempre virada para a borda da tela; ou pílula), luzes de troca, fundo vermelho na hora de trocar, combustível |
 | Mapa da pista | largura da pista, tamanho dos carros, número da posição, carros no box |
 | Combustível | consumo por volta, voltas de reserva |
 | Últimas voltas | quantas voltas, incidentes |

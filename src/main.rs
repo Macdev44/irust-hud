@@ -541,6 +541,7 @@ impl App {
         let to = |g: &mut Gpu, b: &Block, p: Place| {
             g.origin(p.x * self.scale, p.y * self.scale, p.scale * self.scale);
             g.glass = options::get(&format!("{}.background", b.id)) / 100.0;
+            g.left = p.x + (b.size)().0 * p.scale / 2.0 < self.screen().0 / 2.0 - 1.0; // no meio exato, não
         };
         g.layer(self.edit, |g| {
             shown().try_for_each(|(_, b, p)| {

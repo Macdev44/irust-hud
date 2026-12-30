@@ -69,24 +69,25 @@ impl Layout {
         ((x, y), [up, flat])
     }
 
-    /// Faz uma mudança no bloco i sem tirar do meio o que estava no meio nem deixar que ele cresça para fora da tela.
+    /// Faz uma mudança no bloco i sem desmanchar o lugar dele: o que estava no meio continua no meio, o que estava perto da borda
+    /// direita ou de baixo continua à mesma distância dela, e nada cresce para fora da tela.
     pub fn change(&mut self, i: usize, screen: (f32, f32), what: impl FnOnce(&mut Self)) {
         let was = self.area(i, screen);
         what(self);
-        for (axis, limit) in [screen.0, screen.1].into_iter().enumerate() {
-            let off = |r: Rect| limit / 2.0 - [r.x + r.w / 2.0, r.y + r.h / 2.0][axis];
-            let now = off(self.area(i, screen));
-            if off(was).abs() < 0.5 && now.abs() >= 0.5 {
-                let p = self.place(i, screen);
-                self.set(i, if axis == 0 { Place { x: p.x + now, ..p } } else { Place { y: p.y + now, ..p } });
-            }
-        }
         let now = self.area(i, screen);
-        let over = |end: f32, was_end: f32, limit: f32| (end - was_end.max(limit)).max(0.0);
-        let (dx, dy) = (over(now.x + now.w, was.x + was.w, screen.0), over(now.y + now.h, was.y + was.h, screen.1));
-        if dx + dy > 0.0 {
+        let shift = |(a, s): (f32, f32), (b, z): (f32, f32), limit: f32| {
+            if (limit / 2.0 - a - s / 2.0).abs() < 0.5 {
+                limit / 2.0 - b - z / 2.0
+            } else if (limit - a - s).abs() <= 40.0 {
+                a + s - b - z
+            } else {
+                ((a + s).max(limit) - b - z).min(0.0)
+            }
+        };
+        let (dx, dy) = (shift((was.x, was.w), (now.x, now.w), screen.0), shift((was.y, was.h), (now.y, now.h), screen.1));
+        if dx.abs().max(dy.abs()) >= 0.5 {
             let p = self.place(i, screen);
-            self.set(i, Place { x: p.x - dx, y: p.y - dy, ..p });
+            self.set(i, Place { x: p.x + dx, y: p.y + dy, ..p });
         }
     }
 
@@ -149,13 +150,13 @@ mod tests {
         let mut a = Layout::load(path.clone());
         assert_eq!((a.place(4, screen).y, options::get("relative.side")), (860.0, 3.0));
         a.change(4, screen, |_| options::set("relative.side", 6.0)); // de 194 para 350 de altura
-        assert_eq!((a.area(4, screen).h, a.place(4, screen).y), (350.0, 730.0));
+        assert_eq!((a.area(4, screen).h, a.place(4, screen).y), (350.0, 704.0));
         a.change(4, screen, |_| options::set("relative.side", 1.0));
-        assert_eq!(a.place(4, screen).y, 730.0, "encolher não move");
+        assert_eq!(a.place(4, screen).y, 964.0, "embaixo da tela, cresce e encolhe para cima");
         a.save();
         options::load("");
         let mut b = Layout::load(path.clone());
-        assert_eq!((options::get("relative.side"), b.place(4, screen).y, b.place(2, screen).scale), (1.0, 730.0, 1.5));
+        assert_eq!((options::get("relative.side"), b.place(4, screen).y, b.place(2, screen).scale), (1.0, 964.0, 1.5));
         b.restore(4, screen);
         b.restore(2, screen);
         assert_eq!((options::get("relative.side"), b.place(4, screen).y), (3.0, 862.0));
@@ -259,5 +260,22 @@ mod tests {
         assert_eq!(Layout::load(path.clone()).place(0, screen).x, 885.0, "arquivo estragado vale o padrão");
         assert_eq!(lang::t().code, "en");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn mudar_e_voltar_nao_tira_da_borda() {
+        let (screen, find) = ((1920.0, 1080.0), |id| BLOCKS.iter().position(|b| b.id == id).unwrap());
+        for (block, option, other, back) in [("cluster", "cluster.shape", 1.0, 0.0), ("cluster", "cluster.fuel", 0.0, 1.0), ("relative", "relative.side", 6.0, 3.0)] {
+            let (i, mut l) = (find(block), Layout::load("nao-existe".into()));
+            let r = l.area(i, screen);
+            l.set(i, Place { x: screen.0 - r.w, y: screen.1 - r.h, scale: 1.0, visible: true }); // no canto de baixo, à direita
+            let was = l.area(i, screen);
+            l.change(i, screen, |_| options::set(option, other));
+            let now = l.area(i, screen);
+            assert_eq!((now.x + now.w, now.y + now.h), screen, "{option}: continua encostado");
+            l.change(i, screen, |_| options::set(option, back));
+            let now = l.area(i, screen);
+            assert_eq!((now.x, now.y, now.w, now.h), (was.x, was.y, was.w, was.h), "{option}: volta ao mesmo lugar");
+        }
     }
 }

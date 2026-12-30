@@ -59,6 +59,7 @@ pub static OPTS: &[Opt] = &[
     switch("pedals.graph", |w| w.graph, true),
     number("pedals.span", |w| w.span, 3.0, "s", &[3.0, 6.0, 9.0]),
     switch("pedals.clutch", |w| w.clutch, false),
+    choice("cluster.shape", |w| w.shape, 0.0, |w| &w.shapes),
     switch("cluster.lights", |w| w.lights, true),
     switch("cluster.red", |w| w.red, true),
     switch("cluster.fuel", |w| w.blocks[8], true),

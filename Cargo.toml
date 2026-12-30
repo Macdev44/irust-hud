@@ -1,6 +1,6 @@
 [package]
 name = "irust"
-version = "2.1.1"
+version = "2.2.0"
 edition = "2024"
 description = "Lightweight HUD for iRacing: radar, standings, relative, delta, track map, fuel, pedals and setup finder"
 license = "MIT"
