@@ -1,12 +1,12 @@
 # iRust
 
-- 🇺🇸 **[English](#english)**: [Getting started](#getting-started) · [What it shows](#what-it-shows) · [What you can change](#what-you-can-change) · [Finding setups](#finding-setups) · [What the radar cannot know](#what-the-radar-cannot-know) · [If something goes wrong](#if-something-goes-wrong) · [Building](#building) · [License](#license)
-- 🇧🇷 **[Português](#português)**: [Usar](#usar) · [O que mostra](#o-que-mostra) · [O que dá para ajustar](#o-que-dá-para-ajustar) · [Procurar setups](#procurar-setups) · [O limite do radar](#o-limite-do-radar) · [Se algo sair errado](#se-algo-sair-errado) · [Compilar](#compilar) · [Licença](#licença)
+- 🇺🇸 **[English](#english)**: [Getting started](#getting-started) · [What it shows](#what-it-shows) · [What you can change](#what-you-can-change) · [Changing the pit stop](#changing-the-pit-stop) · [Finding setups](#finding-setups) · [What the radar cannot know](#what-the-radar-cannot-know) · [If something goes wrong](#if-something-goes-wrong) · [Building](#building) · [License](#license)
+- 🇧🇷 **[Português](#português)**: [Usar](#usar) · [O que mostra](#o-que-mostra) · [O que dá para ajustar](#o-que-dá-para-ajustar) · [Mudar o pit stop](#mudar-o-pit-stop) · [Procurar setups](#procurar-setups) · [O limite do radar](#o-limite-do-radar) · [Se algo sair errado](#se-algo-sair-errado) · [Compilar](#compilar) · [Licença](#licença)
 
 ![The HUD in demo mode](previa.png)
 
-*Demo mode, with a simulated race. The pit block (58 / 60 km/h) is there for show: in the game it only appears in the pits.*<br>
-*Modo de demonstração, com uma corrida simulada. O bloco do box (58 / 60 km/h) está ali só para mostrar: no jogo ele só aparece no pit lane.*
+*Demo mode, with a simulated race. The pit block (58 / 60 km/h) is there for show: in the game it only appears near the pits and in them.*<br>
+*Modo de demonstração, com uma corrida simulada. O bloco do box (58 / 60 km/h) está ali só para mostrar: no jogo ele só aparece perto do box e dentro dele.*
 
 ## English
 
@@ -38,7 +38,8 @@ On from the start:
 - **Lap times** and sectors.
 - **Dashboard**: gear, speed, revs, shift lights, fuel, how many laps it lasts and, in a race, how much fuel will be left or missing at the finish. **Pedals** with a trace of the last seconds.
 - **Track map**: more than 460 iRacing layouts are built in, almost all with the pit lane from entry to exit, and show as soon as you get in the car. Cars in the pits are drawn on the pit lane. If a track is missing, the HUD draws it on your first full lap and keeps it for next time.
-- **Pit lane**: only shows in the pits, with your speed against the limit, the limiter and the distance to your box.
+- **Pit lane**: from 500 m before the pits it shows how far the speed limit line is, the limit and your speed, which turns yellow and then red when it is time to brake. In the pits, your speed against the limit, the limiter and the distance to your box. Below, [what will be done at the stop](#changing-the-pit-stop). The distance starts with a `~`, meaning the line can be a little before or after that, until the HUD sees a car cross it on that track; from then on it is right and kept for next time.
+- **Damage**: a car seen from above that lights up where it was hit, from yellow (light) to red (heavy), and whether iRacing says the repair is optional or required. In the box, how long the repair still takes. iRacing does not tell other programs *where* the car is damaged: the HUD works it out from the jolt of each hit, so take the place as an estimate. A touch that broke nothing fades after 10 seconds.
 
 Turn on in Settings if you like:
 
@@ -65,9 +66,18 @@ Every block has size, background opacity (except the radar and the map, which ha
 | Last laps | how many laps, incidents |
 | Weather | wind |
 | Session | time of day, strength of field |
-| Pit lane | limiter, distance to your box |
+| Pit lane | limiter, distance to your box, how far before the pits it shows (0 to 2000 m), pit stop list, the button for each key |
+| Damage | show with no damage |
 
-**General** has the language, the units (km/h, litres and °C, or mph, gallons and °F), a switch for the automatic alignment and **Show in replays**, off by default: with it on, the HUD also shows when you open a saved replay in iRacing. Replays carry no fuel, no spotter and no limiter, so the radar, the fuel block, the fuel on the dashboard and the limiter stay hidden, and nothing seen in a replay is saved. It does not show when you rewind without leaving a live session.
+**General** has the language, the units (km/h, litres and °C, or mph, gallons and °F), a switch for the automatic alignment and **Show in replays**, off by default: with it on, the HUD also shows when you open a saved replay in iRacing. Replays carry no fuel, no spotter and no limiter, so the radar, the fuel block, the fuel on the dashboard, the limiter and the pit stop list stay hidden, and nothing seen in a replay is saved. It does not show when you rewind without leaving a live session.
+
+### Changing the pit stop
+
+While you drive, `Ctrl+Shift+↑` and `Ctrl+Shift+↓` pick a line and `Ctrl+Shift+←` and `Ctrl+Shift+→` change it: litres of fuel, which tires, windshield tear-off and fast repair. Right turns a switch on, left turns it off. Away from the pits, the first press only opens the list, which closes by itself after 8 seconds.
+
+To use your wheel or controller, open **Settings**, **Pit lane**, click one of the four keys and press the button you want. Clicking it again goes back to the keyboard. Pick buttons iRacing does not use, because it receives the press too.
+
+The list always shows what iRacing has set, even when you change it in the game's own black box.
 
 ### Finding setups
 
@@ -87,7 +97,7 @@ iRacing does not tell other programs where cars are across the track. It gives t
 ### If something goes wrong
 
 - `iRust.exe --demo` shows the HUD with a simulated race, without the game.
-- `iRust.exe --gravar` writes what the game reported and what the radar drew to `%APPDATA%\iRust\radar.csv`. Attach that file when you report a radar problem.
+- `iRust.exe --gravar` writes what the game reported, what the radar drew and each hit it felt to `%APPDATA%\iRust\radar.csv`. Attach that file when you report a problem with the radar or the damage.
 - Errors go to `%APPDATA%\iRust\hud.log`.
 
 ### Building
@@ -101,7 +111,7 @@ cargo build --release
 
 `tools/maps.py` (Python with numpy) rebuilds the maps and pit lanes when iRacing releases new tracks.
 
-The HUD only reads the shared memory that iRacing itself publishes for other programs. It does not change the game and does not use the internet: only your browser does, when you click a site on the setups page, and that site gets the car and track names.
+The HUD reads the shared memory that iRacing itself publishes for other programs. The only thing it changes in the game is the pit stop, when you press the keys, through the commands iRacing accepts for that. It does not use the internet: only your browser does, when you click a site on the setups page, and that site gets the car and track names.
 
 ### License
 
@@ -137,7 +147,8 @@ Já vem ligado:
 - **Tempos** e setores.
 - **Painel**: marcha, velocidade, giro, luzes de troca, combustível, quantas voltas ele rende e, na corrida, quanto combustível vai sobrar ou faltar no fim. **Pedais** com o traço dos últimos segundos.
 - **Mapa da pista**: mais de 460 traçados do iRacing já vêm no programa, quase todos com o pit da entrada até a saída, e aparecem assim que você entra no carro. Quem está no box aparece no pit. Numa pista que falte, o HUD desenha o traçado na sua primeira volta completa e guarda para as próximas vezes.
-- **Box**: só aparece no pit lane, com a velocidade contra o limite, o limitador e a distância até a sua vaga.
+- **Box**: a partir de 500 m antes do box, mostra quanto falta para a linha do limite de velocidade, o limite e a sua velocidade, que fica amarela e depois vermelha quando é hora de frear. No pit lane, a velocidade contra o limite, o limitador e a distância até a sua vaga. Embaixo, [o que será feito na parada](#mudar-o-pit-stop). A distância começa com um `~`, porque a linha pode estar um pouco antes ou depois, até o HUD ver um carro cruzar por ela naquela pista; daí em diante é certa e fica guardada.
+- **Danos**: um carro visto de cima que acende onde foi batido, de amarelo (leve) a vermelho (forte), e se o iRacing diz que o reparo é opcional ou obrigatório. Na vaga, quanto falta do conserto. O iRacing não informa *onde* o carro está danificado: o HUD descobre pelo tranco de cada batida, então o lugar é uma estimativa. Um toque que não quebrou nada some em 10 segundos.
 
 Para ligar no Settings, se quiser:
 
@@ -164,9 +175,18 @@ Todo bloco tem tamanho, transparência do fundo (menos o radar e o mapa, que nã
 | Últimas voltas | quantas voltas, incidentes |
 | Clima | vento |
 | Sessão | hora na pista, força do grid |
-| Box | limitador, distância até a vaga |
+| Box | limitador, distância até a vaga, a quantos metros do box aparece (0 a 2000), lista do pit stop, o botão de cada tecla |
+| Danos | mostrar sem danos |
 
-Em **Geral** ficam o idioma, as unidades (km/h, litros e °C, ou mph, galões e °F), a chave do alinhamento automático e **Mostrar em replays**, que vem desligada: com ela, o HUD também aparece quando você abre um replay salvo no iRacing. O replay não traz combustível, spotter nem limitador, então o radar, o bloco de combustível, o combustível do painel e o limitador ficam escondidos, e nada visto num replay é salvo. Ele não aparece quando você volta a gravação sem sair de uma sessão ao vivo.
+Em **Geral** ficam o idioma, as unidades (km/h, litros e °C, ou mph, galões e °F), a chave do alinhamento automático e **Mostrar em replays**, que vem desligada: com ela, o HUD também aparece quando você abre um replay salvo no iRacing. O replay não traz combustível, spotter nem limitador, então o radar, o bloco de combustível, o combustível do painel, o limitador e a lista do pit stop ficam escondidos, e nada visto num replay é salvo. Ele não aparece quando você volta a gravação sem sair de uma sessão ao vivo.
+
+### Mudar o pit stop
+
+Dirigindo, `Ctrl+Shift+↑` e `Ctrl+Shift+↓` escolhem a linha, e `Ctrl+Shift+←` e `Ctrl+Shift+→` mudam: litros de combustível, quais pneus, limpar o para-brisa e reparo rápido. Nas chaves, a direita liga e a esquerda desliga. Longe do box, a primeira tecla só abre a lista, que fecha sozinha depois de 8 segundos.
+
+Para usar o volante ou o controle, abra **Settings**, **Box**, clique numa das quatro teclas e aperte o botão que quiser. Clicar de novo volta para o teclado. Escolha botões que o iRacing não usa, porque ele também recebe o aperto.
+
+A lista mostra sempre o que está marcado no iRacing, mesmo quando você muda pela tela do próprio jogo.
 
 ### Procurar setups
 
@@ -184,7 +204,7 @@ O iRacing não informa a posição lateral dos outros carros. Ele diz a distânc
 ### Se algo sair errado
 
 - `iRust.exe --demo` mostra o HUD com uma corrida simulada, sem o jogo.
-- `iRust.exe --gravar` anota o que o jogo informou e o que o radar desenhou em `%APPDATA%\iRust\radar.csv`. Anexe esse arquivo ao relatar um erro do radar.
+- `iRust.exe --gravar` anota o que o jogo informou, o que o radar desenhou e cada batida sentida em `%APPDATA%\iRust\radar.csv`. Anexe esse arquivo ao relatar um erro do radar ou dos danos.
 - Erros ficam em `%APPDATA%\iRust\hud.log`.
 
 ### Compilar
@@ -198,7 +218,7 @@ cargo build --release
 
 `tools/maps.py` (Python com numpy) refaz os mapas e os pits quando o iRacing lança pistas novas.
 
-O HUD só lê a memória compartilhada que o próprio iRacing publica para programas externos. Ele não altera o jogo e não usa a internet: só o seu navegador, quando você clica num site da página de setups, que recebe o nome do carro e da pista.
+O HUD lê a memória compartilhada que o próprio iRacing publica para programas externos. A única coisa que ele muda no jogo é o pit stop, quando você aperta as teclas, pelos comandos que o iRacing aceita para isso. Ele não usa a internet: só o seu navegador, quando você clica num site da página de setups, que recebe o nome do carro e da pista.
 
 ### Licença
 

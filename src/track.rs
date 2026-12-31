@@ -1,6 +1,6 @@
 //! O traçado da pista. Quase todas já vêm no programa: o meio da pista no desenho do próprio iRacing. Nas outras ele descobre
 //! andando: soma velocidade e direção do carro ao longo de uma volta.
-use crate::logic::{Frame, Session, advance};
+use crate::logic::{Frame, Session, advance, wrap};
 use std::path::{Path, PathBuf};
 
 const POINTS: usize = 256;
@@ -18,6 +18,7 @@ pub struct Track {
     /// Da entrada até a saída do pit, no mesmo quadrado. Vazio = não conheço.
     pub pit: Vec<(f32, f32)>,
     pit_at: (f64, f64), // onde ele começa e acaba na volta
+    line: Option<f64>,  // onde começa o limite de velocidade, visto quando um carro entra no box
     lap: Vec<(f64, f64, f64)>, // (ponto da volta, leste, sul) em metros desde a linha de chegada
     at: (f64, f64),
     prev: Option<(f64, f64)>,
@@ -26,10 +27,36 @@ pub struct Track {
 impl Track {
     /// O desenho que veio pronto; se não há, o que foi aprendido antes nesta pista.
     pub fn of(dir: Option<&Path>, s: &Session) -> Self {
-        match (ready(id(s)), dir) {
+        let track = match (ready(id(s)), dir) {
             (Some(track), _) => track,
             (None, Some(dir)) => Self::load(&file(dir, s)),
             (None, None) => Self::default(),
+        };
+        let line = dir.and_then(|dir| std::fs::read_to_string(line_file(dir, s)).ok()?.trim().parse().ok());
+        Self { line: line.filter(|x| (0.0..1.0).contains(x)), ..track }
+    }
+
+    /// Onde começa o limite do pit, na volta, e se é certo. Até alguém entrar no box vale o começo do desenho, que pode estar antes ou depois dele.
+    pub fn entry(&self) -> Option<(f64, bool)> {
+        self.line.map(|x| (x, true)).or_else(|| (!self.pit.is_empty()).then_some((self.pit_at.0, false)))
+    }
+
+    /// Aprende onde começa o limite com qualquer carro que passe por ele. Verdadeiro quando muda o que se sabia.
+    pub fn learn_entry(&mut self, before: &Frame, now: &Frame) -> bool {
+        let entered = before.cars.iter().zip(&now.cars).find(|(a, b)| !a.pit && b.pit && a.in_world && b.in_world && (0.0..0.005).contains(&wrap(b.pct - a.pct)));
+        let Some((a, b)) = entered else { return false };
+        let line = (a.pct + wrap(b.pct - a.pct) / 2.0).rem_euclid(1.0);
+        if self.line.is_some_and(|x| wrap(x - line).abs() < 0.001) {
+            return false;
+        }
+        self.line = Some(line);
+        true
+    }
+
+    pub fn save_entry(&self, dir: &Path, s: &Session) {
+        let Some(line) = self.line else { return };
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(line_file(dir, s), format!("{line:.5}"))) {
+            crate::log(&format!("Não consegui salvar a entrada do pit: {e}"));
         }
     }
 
@@ -115,6 +142,10 @@ pub fn file(dir: &Path, s: &Session) -> PathBuf {
     dir.join(format!("{}.txt", id(s).chars().filter(char::is_ascii_alphanumeric).collect::<String>()))
 }
 
+fn line_file(dir: &Path, s: &Session) -> PathBuf {
+    file(dir, s).with_extension("pit")
+}
+
 fn between(a: (f32, f32), b: (f32, f32), part: f32) -> (f32, f32) {
     (a.0 + (b.0 - a.0) * part, a.1 + (b.1 - a.1) * part)
 }
@@ -146,7 +177,7 @@ fn walk(from: (f64, f64), size: f64, steps: &[u8]) -> Vec<(f64, f64)> {
 
 /// Mais um ponto no meio de cada intervalo, na curva que passa pelos vizinhos (Catmull-Rom): sem ele a linha corta
 /// caminho nas curvas fechadas, e aqui sai de graça no tamanho do programa.
-fn smooth(p: &[(f64, f64)]) -> Vec<(f64, f64)> {
+pub fn smooth(p: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let n = p.len();
     let mid = |[a, b, c, d]: [f64; 4]| (9.0 * (b + c) - a - d) / 16.0;
     let around = |i: usize| [i + n - 1, i, i + 1, i + 2].map(|k| p[k % n]);
@@ -278,6 +309,24 @@ mod tests {
             t.update(&Frame { on_track: true, time: i as f64 / 60.0, pct: (i as f64 / 4800.0 + 0.9).fract(), vx: 50.0, ..Frame::default() }, &s);
         }
         assert!(t.shape.is_empty(), "sempre em frente não fecha a volta");
+    }
+
+    #[test]
+    fn aprende_onde_comeca_o_limite_do_pit() {
+        use crate::logic::CarFrame;
+        let dir = std::env::temp_dir().join(format!("hud-iracing-pit-{}", std::process::id()));
+        let s = Session { key: "1|x".into(), track_len: 3000.0, ..Session::default() };
+        let mut track = Track::of(Some(&dir), &s);
+        assert!(track.entry().is_some_and(|e| !e.1), "até lá, o começo do desenho, como estimativa");
+        let at = |pct, pit, in_world| Frame { cars: vec![CarFrame::default(), CarFrame { pct, pit, in_world, ..CarFrame::default() }], ..Frame::default() };
+        assert!(!track.learn_entry(&at(0.2, false, true), &at(0.95, true, true)), "guincho para o box");
+        assert!(!track.learn_entry(&at(0.95, false, false), &at(0.95, true, true)), "apareceu na vaga");
+        assert!(!track.learn_entry(&at(0.02, true, true), &at(0.0201, false, true)), "saindo");
+        assert!(track.learn_entry(&at(0.8999, false, true), &at(0.9001, true, true)));
+        assert!(!track.learn_entry(&at(0.8998, false, true), &at(0.9, true, true)), "o seguinte só confirma");
+        track.save_entry(&dir, &s);
+        assert_eq!(Track::of(Some(&dir), &s).entry(), Some((0.9, true)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

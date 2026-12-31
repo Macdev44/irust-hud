@@ -1,6 +1,7 @@
 //! HUD para iRacing: ícone na bandeja e uma janela transparente que só existe na tela enquanto você está no carro.
 #![windows_subsystem = "windows"]
 mod blocks;
+mod damage;
 mod demo;
 mod gpu;
 mod hud;
@@ -8,6 +9,7 @@ mod lang;
 mod layout;
 mod logic;
 mod options;
+mod pit;
 mod replay;
 mod style;
 mod telemetry;
@@ -33,8 +35,9 @@ use windows::{
 
 const TRAY: u32 = WM_APP + 1;
 const HOTKEY: i32 = 1;
+const MENU_KEYS: [(VIRTUAL_KEY, &str); 4] = [(VK_UP, "↑"), (VK_DOWN, "↓"), (VK_LEFT, "←"), (VK_RIGHT, "→")]; // com Ctrl+Shift, na lista do pit; os números vêm depois de HOTKEY
 const EDIT_W: f32 = 604.0;
-const EDIT_H: f32 = 522.0;
+const EDIT_H: f32 = 548.0;
 const SETUP: usize = BLOCKS.len() + 1; // a página dos setups
 
 /// Onde procurar setups. Endereço que acaba em "=" recebe a busca com o carro e a pista; nos outros se escolhe lá.
@@ -132,6 +135,7 @@ enum Item {
     Size,
     Opt(&'static Opt),
     When(&'static Opt), // em que sessão o bloco aparece
+    Key(usize),         // o botão de uma tecla da lista do pit
     Language(usize),
     Label(&'static str),
     Note(&'static str),
@@ -187,6 +191,9 @@ fn editor((w, h): (f32, f32), off: (f32, f32), page: usize, playing: bool) -> (R
             row(Item::Opt(o), 29.0);
         }
     }
+    if page_id(page) == "pit" {
+        (0..4).for_each(|k| row(Item::Key(k), 29.0));
+    }
     let foot = |x: f32, w: f32| rect(p.x + x, p.y + EDIT_H - 48.0, w, 32.0);
     let ends = [(foot(14.0, 180.0), Item::Quit), (foot(EDIT_W - 198.0, 180.0), Item::Done), (foot(216.0, 180.0), Item::Reset)];
     if page == SETUP {
@@ -212,11 +219,11 @@ fn editor((w, h): (f32, f32), off: (f32, f32), page: usize, playing: bool) -> (R
     (p, items)
 }
 
-pub fn paint_editor(g: &mut Gpu, screen: (f32, f32), off: (f32, f32), page: usize, layout: &Layout, session: Option<&logic::Session>) -> Result<()> {
+pub fn paint_editor(g: &mut Gpu, screen: (f32, f32), off: (f32, f32), page: usize, layout: &Layout, session: Option<&logic::Session>, waiting: Option<usize>) -> Result<()> {
     let ((p, items), words, id) = (editor(screen, off, page, session.is_some()), lang::t(), page_id(page));
     g.glass = 1.0; // sólido: aqui se lê com calma
     style::panel(g, p)?;
-    g.fill(rect(p.x + 8.0, p.y + 62.0, 192.0, 402.0), 5.0, (0, 0.28))?;
+    g.fill(rect(p.x + 8.0, p.y + 62.0, 192.0, 428.0), 5.0, (0, 0.28))?;
     g.text(words.edit, rect(p.x + 18.0, p.y + 10.0, EDIT_W - 36.0, 24.0), BOLD, Align::Left, WHITE)?;
     g.text(words.hint, rect(p.x + 18.0, p.y + 32.0, EDIT_W - 36.0, 22.0), SMALL, Align::Left, DIM)?;
     g.text(page_name(page), rect(p.x + 216.0, p.y + 66.0, 300.0, 28.0), Font(20, 700), Align::Left, WHITE)?;
@@ -247,6 +254,15 @@ pub fn paint_editor(g: &mut Gpu, screen: (f32, f32), off: (f32, f32), page: usiz
             Item::Opt(o) => {
                 name(g, (o.name)(words), STEPPER)?;
                 style::stepper(g, r, &o.label(id), [-1, 1].map(|by| o.next(id, by).is_some()))?;
+            }
+            Item::Key(k) => {
+                name(g, words.keys[k], STEPPER)?;
+                let text = match layout.buttons[k] {
+                    _ if waiting == Some(k) => words.press.into(),
+                    Some(b) => pit::label(b, words.button),
+                    None => format!("Ctrl+Shift+{}", MENU_KEYS[k].1),
+                };
+                style::key(g, rect(r.x + r.w - STEPPER, r.y + 1.0, STEPPER, r.h - 2.0), &text, waiting == Some(k))?;
             }
             Item::Label(text) => g.text(text, rect(r.x, r.y + 4.0, r.w, r.h - 4.0), TEXT, Align::Left, SOFT)?,
             Item::Note(text) => g.text(text, r, SMALL, Align::Left, DIM)?,
@@ -313,6 +329,9 @@ struct App {
     panel: (f32, f32),
     record: Option<fs::File>,
     hotkey: bool,
+    menu_keys: bool, // as teclas da lista do pit estão com a gente
+    pads: pit::Pads,
+    waiting: Option<usize>, // tecla da lista que espera um botão, no Settings
     started: Instant,
     quit: bool,
 }
@@ -347,6 +366,9 @@ impl App {
                 drag: None,
                 guides: [None; 2],
                 panel: (0.0, 0.0),
+                menu_keys: false,
+                pads: pit::Pads::default(),
+                waiting: None,
                 record: record.then(|| fs::File::create(data_dir().join("radar.csv")).ok()).flatten(),
                 started: Instant::now(),
                 quit: false,
@@ -393,7 +415,7 @@ impl App {
     }
 
     fn set_edit(&mut self, on: bool) {
-        (self.edit, self.drag, self.guides, self.panel) = (on, None, [None; 2], (0.0, 0.0));
+        (self.edit, self.drag, self.guides, self.panel, self.waiting) = (on, None, [None; 2], (0.0, 0.0), None);
         // Dirigindo, o clique passa direto para o jogo.
         let through = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
         unsafe {
@@ -412,6 +434,7 @@ impl App {
     fn act(&mut self, r: Rect, item: Item, at: (f32, f32)) {
         let (screen, page) = (self.screen(), self.page);
         let from_right = r.x + r.w - at.0;
+        let waiting = self.waiting.take(); // qualquer clique desiste de esperar o botão
         let by = if from_right < STEPPER / 2.0 { 1 } else { -1 }; // em qual das setas
         match item {
             Item::Page(i) if (1..SETUP).contains(&i) && from_right < 46.0 => {
@@ -430,6 +453,12 @@ impl App {
                 }
             }
             Item::Language(i) => lang::set(i),
+            // Clicar de novo enquanto espera volta para o teclado.
+            Item::Key(k) if waiting == Some(k) => self.layout.buttons[k] = None,
+            Item::Key(k) => {
+                self.waiting = Some(k);
+                self.pads.listen();
+            }
             Item::Reset if page > 0 => self.layout.restore(page - 1, screen),
             Item::Reset => self.layout.reset(),
             Item::Quit => self.quit = true,
@@ -466,7 +495,8 @@ impl App {
         let at = ((l.0 as i16) as f32 / self.scale, ((l.0 >> 16) as i16) as f32 / self.scale);
         match msg {
             TRAY if matches!(l.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) => self.menu()?,
-            WM_HOTKEY => self.set_edit(!self.edit),
+            WM_HOTKEY if w.0 as i32 == HOTKEY => self.set_edit(!self.edit),
+            WM_HOTKEY => self.menu_key(w.0.wrapping_sub(HOTKEY as usize + 1)),
             WM_CLOSE => self.quit = true,
             WM_DISPLAYCHANGE | WM_DPICHANGED if self.mode != Mode::Idle => self.show()?,
             WM_LBUTTONDOWN if self.edit => {
@@ -513,6 +543,49 @@ impl App {
         Ok(())
     }
 
+    // ---------- lista do pit ----------
+    /// Se as teclas da lista valem agora: só dirigindo de verdade, com o bloco do pit na tela.
+    fn can_change_pit(&self) -> bool {
+        let pit = BLOCKS.iter().enumerate().any(|(i, b)| b.id == "pit" && self.now(&self.live, b) && self.layout.place(i, self.screen()).visible);
+        self.mode == Mode::Live && !self.edit && !self.live.frame.replay && pit && options::on("pit.menu")
+    }
+
+    fn menu_key(&mut self, key: usize) {
+        if key < MENU_KEYS.len() && self.can_change_pit() {
+            self.live.menu_key(key).into_iter().for_each(pit::send);
+        }
+    }
+
+    /// O atalho vale para o Windows inteiro, então só fica com a gente enquanto serve.
+    fn hold_menu_keys(&mut self) {
+        let on = self.can_change_pit();
+        if on == self.menu_keys {
+            return;
+        }
+        self.menu_keys = on;
+        for (id, (key, _)) in (HOTKEY + 1..).zip(MENU_KEYS) {
+            unsafe {
+                if !on {
+                    let _ = UnregisterHotKey(Some(self.hwnd), id);
+                } else if RegisterHotKey(Some(self.hwnd), id, MOD_CONTROL | MOD_SHIFT, key.0 as u32).is_err() {
+                    log("Outro programa já usa Ctrl+Shift com as setas");
+                }
+            }
+        }
+    }
+
+    fn read_buttons(&mut self) {
+        if let Some(k) = self.waiting {
+            if let Some(b) = self.pads.heard() {
+                (self.layout.buttons[k], self.waiting) = (Some(b), None);
+                self.layout.save();
+            }
+        } else if self.can_change_pit() {
+            let keys = self.pads.poll(&self.layout.buttons);
+            keys.into_iter().for_each(|k| self.menu_key(k));
+        }
+    }
+
     // ---------- desenho ----------
     fn show(&mut self) -> Result<()> {
         unsafe {
@@ -534,11 +607,14 @@ impl App {
         result
     }
 
+    /// Se o bloco aparece nesta sessão. No Settings, até o que está desligado nela, para dar para ajustar.
+    fn now(&self, hud: &Hud, b: &Block) -> bool {
+        self.edit || (hud.has(b.id) && (hud.kind.is_empty() || options::on(&format!("{}.{}", b.id, hud.kind))))
+    }
+
     fn paint(&self, g: &mut Gpu) -> Result<()> {
         let hud = if self.mode == Mode::Demo { &self.fake } else { &self.live };
-        // No Settings aparece até o que está desligado nesta sessão, para dar para ajustar.
-        let now = |b: &Block| self.edit || (hud.has(b.id) && (hud.kind.is_empty() || options::on(&format!("{}.{}", b.id, hud.kind))));
-        let shown = || (0..BLOCKS.len()).map(|i| (i, &BLOCKS[i], self.layout.place(i, self.screen()))).filter(|(_, b, p)| p.visible && now(b));
+        let shown = || (0..BLOCKS.len()).map(|i| (i, &BLOCKS[i], self.layout.place(i, self.screen()))).filter(|(_, b, p)| p.visible && self.now(hud, b));
         let to = |g: &mut Gpu, b: &Block, p: Place| {
             g.origin(p.x * self.scale, p.y * self.scale, p.scale * self.scale);
             g.glass = options::get(&format!("{}.background", b.id)) / 100.0;
@@ -569,12 +645,15 @@ impl App {
             g.line(a, b, 3.0, (0, 0.35))?;
             g.line(a, b, 1.0, WHITE)?;
         }
-        paint_editor(g, self.screen(), self.panel, self.page, &self.layout, self.telemetry.session.as_ref())
+        paint_editor(g, self.screen(), self.panel, self.page, &self.layout, self.telemetry.session.as_ref(), self.waiting)
     }
 
-    /// Diagnóstico do radar (--gravar): o que o jogo disse e o que foi desenhado, quando há alguém perto.
+    /// Diagnóstico (--gravar): o que o jogo disse e o que o radar desenhou, quando há alguém perto, e cada batida sentida.
     fn record(&mut self) {
         let (Some(file), r, t) = (&mut self.record, &self.live.radar, &self.live.frame) else { return };
+        if let Some((at, (x, y, turn), zone)) = self.live.damage.felt && at == t.time {
+            let _ = writeln!(file, "{at:.3};batida;{x:.2};{y:.2};{turn:.2};{zone};{:#x}", t.warnings);
+        }
         if r.left + r.right + r.cars.len() > 0 {
             let cars: Vec<String> = r.cars.iter().map(|c| format!("{}:{:.2}:{}:{:.2}", c.id, c.d, c.lane, c.shown)).collect();
             let _ = writeln!(file, "{:.3};{};{:.2};{:.2};{:.1};{}", t.time, t.spotter, t.dist_ahead, t.dist_behind, t.speed, cars.join(" "));
@@ -605,6 +684,8 @@ impl App {
                 self.show()?;
             }
         }
+        self.hold_menu_keys();
+        self.read_buttons();
         if mode == Mode::Demo {
             self.fake.update(demo::frame(demo::clock(self.started.elapsed().as_secs_f64())), &self.fake_session);
         }

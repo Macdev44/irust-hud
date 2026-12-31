@@ -1,5 +1,5 @@
 //! Corrida simulada no mesmo formato da telemetria: serve ao Settings fora do carro, ao --demo e aos testes.
-use crate::logic::{Car, CarFrame, Frame, Rpm, Session};
+use crate::logic::{Car, CarFrame, Frame, Rpm, Session, Stop};
 use std::{collections::BTreeMap, f64::consts::TAU};
 
 const NAMES: [&str; 14] = ["A. Moreau", "S. Haas", "J. Keller", "R. Dunne", "N. Costa", "T. Lindqvist", "P. Okada", "C. Vance",
@@ -90,6 +90,7 @@ pub fn frame(sec: f64) -> Frame {
         north: east.atan2(north),
         incidents: (my / 1.7) as i32,
         warnings: 0x10,
+        stop: Stop { flags: 0x3f, fuel: 32.0, fast: 1 },
         track_temp: 38.6,
         air_temp: 24.2,
         wetness: 1,

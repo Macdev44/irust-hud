@@ -1,6 +1,7 @@
 //! Onde cada bloco fica na tela, e o arquivo que guarda isso: uma linha por bloco, "radar 760 194 1 1" (x, y, tamanho, visível),
-//! a língua, "language pt", quando não é a padrão, e as opções mudadas, "radar.range 30".
-use crate::{blocks::{BLOCKS, default_place, size}, gpu::{Rect, rect}, lang::{self, LANGS}, options};
+//! a língua, "language pt", quando não é a padrão, as opções mudadas, "radar.range 30", e os botões que mandam na lista do pit,
+//! "button.0 1 5": a tecla, o controle e o botão nele.
+use crate::{blocks::{BLOCKS, default_place, size}, gpu::{Rect, rect}, lang::{self, LANGS}, options, pit::Button};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,6 +15,7 @@ pub struct Place {
 pub struct Layout {
     path: PathBuf,
     saved: [Option<Place>; BLOCKS.len()], // None = lugar padrão
+    pub buttons: [Option<Button>; 4],
 }
 
 impl Layout {
@@ -28,13 +30,18 @@ impl Layout {
         let code = text.lines().find_map(|l| l.strip_prefix("language ")).map_or("", str::trim);
         lang::set(LANGS.iter().position(|w| w.code == code).unwrap_or(0));
         options::load(&text);
-        Self { saved: BLOCKS.each_ref().map(|b| read(b.id)), path }
+        let button = |k: usize| {
+            let (pad, button) = text.lines().find_map(|l| l.strip_prefix(&format!("button.{k} ")))?.split_once(' ')?;
+            Some((pad.parse().ok()?, button.trim().parse().ok().filter(|b| *b < 64)?))
+        };
+        Self { saved: BLOCKS.each_ref().map(|b| read(b.id)), buttons: std::array::from_fn(button), path }
     }
 
     pub fn save(&self) {
         let language = if lang::now() == 0 { String::new() } else { format!("language {}\n", lang::t().code) };
         let lines = BLOCKS.iter().zip(self.saved).filter_map(|(b, p)| p.map(|p| format!("{} {} {} {} {}\n", b.id, p.x, p.y, p.scale, p.visible as u8)));
-        if let Err(e) = std::fs::write(&self.path, language + &lines.collect::<String>() + &options::save()) {
+        let buttons = self.buttons.iter().enumerate().filter_map(|(k, b)| b.map(|(pad, n)| format!("button.{k} {pad} {n}\n")));
+        if let Err(e) = std::fs::write(&self.path, language + &lines.collect::<String>() + &options::save() + &buttons.collect::<String>()) {
             crate::log(&format!("Não consegui salvar as configurações: {e}"));
         }
     }
@@ -99,6 +106,9 @@ impl Layout {
     /// Este bloco inteiro como no começo, só sem sumir da tela.
     pub fn restore(&mut self, i: usize, screen: (f32, f32)) {
         options::reset(BLOCKS[i].id);
+        if BLOCKS[i].id == "pit" {
+            self.buttons = [None; 4];
+        }
         let visible = self.place(i, screen).visible;
         self.saved[i] = None;
         if visible != BLOCKS[i].on {
@@ -259,6 +269,19 @@ mod tests {
         std::fs::write(&path, "radar x y\ndelta 1 2 NaN 1\nlixo\nlanguage xx\n").unwrap();
         assert_eq!(Layout::load(path.clone()).place(0, screen).x, 885.0, "arquivo estragado vale o padrão");
         assert_eq!(lang::t().code, "en");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn guarda_os_botoes_da_lista_do_pit() {
+        let path = std::env::temp_dir().join(format!("hud-iracing-botoes-{}.txt", std::process::id()));
+        std::fs::write(&path, "button.0 1 5\nbutton.1 0 34\nbutton.2 0 99\nbutton.3 x\n").unwrap();
+        let mut l = Layout::load(path.clone());
+        assert_eq!(l.buttons, [Some((1, 5)), Some((0, 34)), None, None], "o que não faz sentido fica de fora");
+        l.save();
+        assert_eq!(Layout::load(path.clone()).buttons, l.buttons);
+        l.restore(BLOCKS.iter().position(|b| b.id == "pit").unwrap(), (1920.0, 1080.0));
+        assert_eq!(l.buttons, [None; 4]);
         std::fs::remove_file(path).unwrap();
     }
 

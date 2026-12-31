@@ -1,5 +1,5 @@
 //! Lê a telemetria oficial do iRacing (memória compartilhada). Não toca no jogo.
-use crate::logic::{CarFrame, Frame, Rpm, Session, parse_session};
+use crate::logic::{CarFrame, Frame, Rpm, Session, Stop, parse_session};
 use std::{collections::HashMap, mem::size_of, time::{Duration, Instant}};
 use windows::{
     Win32::{
@@ -161,6 +161,8 @@ fn decode(vars: &HashMap<String, Var>, data: &[u8]) -> Frame {
         north: f("YawNorth"),
         incidents: n("PlayerCarTeamIncidentCount"), // o limite vale para a equipe; sozinho é o mesmo número
         warnings: f("EngineWarnings") as u32,
+        stop: Stop { flags: f("PitSvFlags") as u32, fuel: f("PitSvFuel"), fast: n("FastRepairAvailable") },
+        repair: f("PitRepairLeft") + f("PitOptRepairLeft"),
         track_temp: f("TrackTempCrew"),
         air_temp: f("AirTemp"),
         wetness: n("TrackWetness"),

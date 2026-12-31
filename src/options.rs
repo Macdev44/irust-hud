@@ -77,6 +77,9 @@ pub static OPTS: &[Opt] = &[
     switch("session.field", |w| w.field, true),
     switch("pit.limiter", |w| w.limit, true),
     switch("pit.box", |w| w.your_box, true),
+    number("pit.near", |w| w.near, 500.0, "m", &[0.0, 200.0, 300.0, 500.0, 750.0, 1000.0, 2000.0]),
+    switch("pit.menu", |w| w.menu, true),
+    switch("damage.intact", |w| w.intact, true),
     choice("setup.price", |w| w.price, 0.0, |w| &w.prices),
     switch("setup.trusted", |w| w.trusted, false),
 ];

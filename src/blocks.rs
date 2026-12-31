@@ -1,11 +1,14 @@
 //! Os blocos do HUD: tamanho, lugar padrão e desenho de cada um. Medidas em pixels, com o bloco começando em (0, 0).
 use crate::{
+    damage::{HEAVY, OPTIONAL, REQUIRED},
     gpu::{Align::{self, *}, Color, Font, Gpu, Rect, rect},
-    hud::{Hud, lap_time, signed},
+    hud::{Hud, clock, lap_time, signed},
     lang,
     logic::{CAR_M, Frame, Row, nearness},
     options::{get, on},
+    pit,
     style::*,
+    track::smooth,
 };
 use std::f32::consts::TAU;
 use windows::core::Result;
@@ -22,7 +25,7 @@ pub struct Block {
 type Draw = fn(&mut Gpu, &Hud) -> Result<()>;
 const NONE: Draw = |_, _| Ok(());
 
-pub const BLOCKS: [Block; 13] = [
+pub const BLOCKS: [Block; 14] = [
     Block { id: "radar", on: true, glass: false, size: || (150.0, 300.0), still: NONE, live: radar },
     Block { id: "standings", on: true, glass: true, size: standings_size, still: standings, live: NONE },
     Block { id: "delta", on: true, glass: true, size: delta_size, still: delta_base, live: delta },
@@ -36,6 +39,7 @@ pub const BLOCKS: [Block; 13] = [
     Block { id: "weather", on: false, glass: true, size: weather_size, still: weather, live: NONE },
     Block { id: "session", on: false, glass: true, size: session_size, still: session, live: NONE },
     Block { id: "pit", on: true, glass: true, size: pit_size, still: pit, live: NONE },
+    Block { id: "damage", on: true, glass: true, size: || (150.0, 186.0), still: damage, live: NONE },
 ];
 
 pub fn size(i: usize) -> (f32, f32) {
@@ -52,6 +56,7 @@ pub fn default_place(i: usize, w: f32, h: f32) -> (f32, f32) {
     match id {
         "radar" => (center, h * 0.18),
         "delta" => (center, h * 0.08),
+        "damage" => (GAP * 2.0 + size("standings").0, GAP),
         "pit" => ((w + size("delta").0) / 2.0 + GAP, h * 0.08),
         "times" => (right, GAP),
         "map" => (right, right_2),
@@ -660,23 +665,49 @@ fn session(g: &mut Gpu, hud: &Hud) -> Result<()> {
     Ok(())
 }
 
+const LINE: f32 = 25.0;
+fn pit_top() -> f32 {
+    if on("pit.limiter") || on("pit.box") || get("pit.near") > 0.0 { 84.0 } else { 64.0 }
+}
 fn pit_size() -> (f32, f32) {
-    (260.0, if on("pit.limiter") || on("pit.box") { 84.0 } else { 64.0 })
+    (260.0, pit_top() + if on("pit.menu") { pit::ROWS.len() as f32 * LINE + 6.0 } else { 0.0 })
 }
 
-/// Só no pit lane: velocidade contra o limite, limitador e distância até a vaga.
+/// Chegando ao box: quanto falta para o limite. No pit lane: velocidade contra ele, limitador e distância até a vaga.
+/// Embaixo, o que será feito na parada, que se muda pelas teclas ou pelos botões escolhidos no Settings.
 fn pit(g: &mut Gpu, hud: &Hud) -> Result<()> {
-    let (t, w, limit) = (&hud.frame, lang::t(), hud.pit_limit);
-    if !t.on_pit && !hud.preview {
+    let (lane, menu) = (hud.frame.on_pit || hud.preview, hud.menu());
+    let head = lane || hud.near_pit().is_some();
+    if !head && !menu {
         return Ok(());
     }
-    let kmh = if t.on_pit { t.speed * 3.6 } else { limit * 0.96 };
-    let ink = good_if(limit <= 0.0 || kmh <= limit + 0.5);
-    let ((width, height), (unit, k)) = (pit_size(), speed());
-    panel(g, rect(0.0, 0.0, width, height))?;
+    let (top, (width, height)) = (if head { pit_top() } else { 6.0 }, pit_size());
+    panel(g, rect(0.0, 0.0, width, if menu { top + height - pit_top() } else { top }))?;
+    if head {
+        pit_head(g, hud, lane)?;
+    }
+    if menu { pit_menu(g, hud, top) } else { Ok(()) }
+}
+
+fn pit_head(g: &mut Gpu, hud: &Hud, lane: bool) -> Result<()> {
+    let (t, w, limit, (unit, k)) = (&hud.frame, lang::t(), hud.pit_limit, speed());
+    let kmh = if lane && !t.on_pit { limit * 0.96 } else { t.speed * 3.6 };
+    let near = hud.near_pit().filter(|_| !lane);
+    let ink = match near {
+        _ if limit <= 0.0 || kmh <= limit + 0.5 => GOOD,
+        None => BAD,
+        // Quanto é preciso frear, em m/s², para chegar à linha no limite.
+        Some((m, _)) => match ((kmh / 3.6).powi(2) - (limit / 3.6).powi(2)) / (2.0 * m.max(1.0)) { 10.0.. => BAD, 5.0.. => WARN, _ => WHITE },
+    };
     g.text(&format!("{:.0}", kmh / 3.6 * k), rect(16.0, 4.0, 90.0, 42.0), Font(36, 700), Left, ink)?;
     g.text(&if limit > 0.0 { format!("/ {:.0} {unit}", limit / 3.6 * k) } else { unit.into() }, rect(108.0, 10.0, 136.0, 32.0), TEXT, Right, DIM)?;
     well(g, rect(16.0, 49.0, 228.0, 4.0), 2.0)?;
+    if let Some((m, sure)) = near {
+        // A barra enche até a linha onde o limite começa.
+        bar(g, rect(16.0, 49.0, 228.0 * (1.0 - m as f32 / get("pit.near")).clamp(0.0, 1.0), 4.0), 2.0, ink)?;
+        let far = format!("{}{:.0} m", if sure { "" } else { "~" }, m);
+        return pair(g, rect(16.0, 58.0, 228.0, 22.0), w.entry, &far, BOLD, WHITE);
+    }
     if limit > 0.0 {
         bar(g, rect(16.0, 49.0, 228.0 * (kmh / limit / 1.25).clamp(0.0, 1.0) as f32, 4.0), 2.0, ink)?;
         g.fill(rect(16.0 + 228.0 / 1.25 - 1.0, 46.0, 2.0, 10.0), 0.0, WHITE)?;
@@ -688,6 +719,144 @@ fn pit(g: &mut Gpu, hud: &Hud) -> Result<()> {
         return Ok(());
     }
     g.text(w.limiter[limiter as usize], rect(16.0, 59.0, 222.0 - used, 20.0), SMALL, Left, if limiter { GOOD } else { DIM })
+}
+
+fn pit_menu(g: &mut Gpu, hud: &Hud, top: f32) -> Result<()> {
+    let (s, w, (unit, k)) = (&hud.frame.stop, lang::t(), volume());
+    for (i, flag) in pit::ROWS.into_iter().enumerate() {
+        let (r, picked, marked) = (rect(8.0, top + i as f32 * LINE, 244.0, LINE), i == hud.row, s.flags & flag != 0);
+        if picked {
+            raised(g, rect(r.x - 3.0, r.y + 0.5, r.w + 6.0, r.h - 1.0), 4.0)?;
+        }
+        let name = [w.blocks[8], w.tires, w.visor, w.fast][i]; // o oitavo bloco é o do combustível, por extenso
+        let value = rect(r.x + 122.0, r.y, 114.0, r.h);
+        g.text(name, rect(r.x + 8.0, r.y, if flag == pit::FAST { 150.0 } else { 170.0 }, r.h), if picked { BOLD } else { TEXT }, Left, if picked { WHITE } else { SOFT })?;
+        match flag {
+            pit::FUEL if marked => g.text(&format!("+{} {unit}", short(s.fuel * k)), value, BOLD, Right, WHITE)?,
+            pit::FUEL => g.text("–", value, TEXT, Right, DIM)?,
+            // As quatro rodas vistas de cima; acesas, as que serão trocadas.
+            pit::TIRES => for n in 0..4 {
+                let wheel = rect(value.x + value.w - 22.0 + (n % 2) as f32 * 13.0, r.y + 3.5 + (n / 2) as f32 * 10.0, 7.0, 8.0);
+                g.fill(wheel, 2.0, if s.flags >> n & 1 != 0 { WHITE } else { (0xffffff, 0.2) })?;
+            },
+            _ => switch(g, value, marked)?,
+        }
+        if flag == pit::FAST && s.fast < 255 {
+            g.text(&format!("{}x", s.fast), rect(value.x, r.y, value.w - 40.0, r.h), SMALL, Right, DIM)?;
+        }
+    }
+    Ok(())
+}
+
+// ---------- danos ----------
+// Um GT3 de motor central visto de cima, com a frente para cima; desenho próprio, inspirado na Ferrari 296.
+// De cada contorno está só a metade direita, da frente para trás: a esquerda é o espelho.
+type Half = &'static [(f64, f64)];
+const SPLITTER: Half = &[(0.0, -72.5), (11.0, -71.5), (21.0, -67.5), (28.0, -60.5), (31.8, -51.0), (31.8, -42.0), (20.0, -38.0), (0.0, -38.0)];
+const BODY: Half = &[
+    (0.0, -70.0), (10.0, -69.0), (19.0, -65.2), (25.5, -58.5), (29.5, -50.0), (31.0, -41.0), (30.6, -32.0), (28.6, -23.0), (27.4, -13.0), (27.2, -3.0),
+    (28.0, 7.0), (30.2, 15.0), (32.0, 24.0), (32.4, 35.0), (32.0, 46.0), (30.0, 55.0), (26.5, 60.5), (16.0, 62.0), (0.0, 62.5),
+];
+const HOOD: Half = &[(0.0, -65.0), (8.5, -64.2), (13.0, -61.5), (15.0, -53.0), (17.6, -42.0), (18.6, -34.5), (16.0, -35.0), (9.0, -40.0), (0.0, -41.5)];
+const DUCT: Half = &[(0.0, -58.5), (6.5, -58.0), (8.2, -55.5), (9.6, -50.0), (8.0, -48.2), (0.0, -48.0)];
+const GLASS: Half = &[(0.0, -40.5), (9.0, -39.0), (16.0, -34.0), (20.4, -26.0), (22.4, -15.0), (22.4, -3.0), (20.8, 8.0), (17.5, 16.5), (11.0, 20.0), (0.0, 21.0)];
+const ROOF: Half = &[(0.0, -14.0), (9.0, -13.2), (14.2, -10.5), (16.4, -4.0), (16.4, 5.0), (16.4, 13.0), (17.4, 20.0), (13.0, 24.0), (0.0, 24.5)];
+const TAIL: Half = &[(0.0, 26.0), (9.0, 25.6), (14.5, 26.5), (17.2, 33.0), (18.6, 43.0), (17.8, 52.0), (13.0, 55.8), (0.0, 56.5)];
+const ENGINE: Half = &[(0.0, 29.5), (6.0, 29.8), (8.4, 32.0), (7.6, 39.0), (4.5, 46.5), (0.0, 47.5)];
+const LAMP: [(f32, f32); 5] = [(19.8, -62.2), (24.6, -57.6), (27.8, -50.0), (25.4, -51.8), (21.2, -58.2)];
+const MIRROR: [(f32, f32); 4] = [(30.0, -37.5), (37.4, -37.0), (38.4, -32.6), (31.0, -32.2)];
+/// Riscos de um lado: junções da lataria e frisos de ventilação.
+const SEAMS: [((f32, f32), (f32, f32)); 5] = [((12.5, -68.0), (12.5, -62.0)), ((19.2, -29.0), (30.0, -29.0)), ((21.0, 6.0), (27.8, 6.0)), ((15.5, 18.0), (31.0, 18.0)), ((12.5, 56.0), (12.5, 62.0))];
+const VENTS: [((f32, f32), (f32, f32)); 7] = [
+    ((21.6, -46.5), (27.4, -45.5)), ((22.0, -43.0), (28.0, -42.0)), ((22.2, -39.5), (28.2, -38.5)),
+    ((11.4, 34.0), (15.0, 33.0)), ((11.4, 38.0), (15.8, 37.0)), ((11.2, 42.0), (16.2, 41.0)), ((24.6, 9.5), (29.0, 16.5)),
+];
+
+fn damage(g: &mut Gpu, hud: &Hud) -> Result<()> {
+    let (t, w) = (&hud.frame, lang::t());
+    let sample = [2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, HEAVY, 0.0];
+    let (needed, zones) = if hud.preview { (OPTIONAL, &sample) } else { (t.warnings & (REQUIRED | OPTIONAL), &hud.damage.zones) };
+    if needed == 0 && zones.iter().all(|z| *z == 0.0) && !on("damage.intact") {
+        return Ok(());
+    }
+    panel(g, rect(0.0, 0.0, 150.0, 186.0))?;
+    car(g, (75.0, 85.0), |zone| {
+        // Amarelo é batida leve, vermelho é forte. Meio cinza enquanto o jogo não diz que há o que reparar.
+        let c = heat((zones[zone] / HEAVY).clamp(0.1, 1.0) as f32).0;
+        let gray = [16, 8, 0].iter().fold(0, |out, shift| out | ((((c >> shift) & 255) + 0x76) / 2) << shift);
+        (zones[zone] > 0.0).then_some((if needed != 0 { c } else { gray }, 1.0))
+    })?;
+    if t.replay {
+        return Ok(()); // o jogo não diz se precisa de reparo
+    }
+    let (level, ink) = match needed { 0 => (0, DIM), n if n & REQUIRED != 0 => (2, BAD), _ => (1, WARN) };
+    let text = if t.repair > 0.0 { clock(t.repair.ceil()) } else { w.repairs[level].into() };
+    g.text(&text, rect(6.0, 161.0, 138.0, 22.0), if t.repair > 0.0 { BOLD } else { SMALL }, Center, ink)
+}
+
+/// O carro, com as partes de Damage::zones pintadas da cor que tint der.
+fn car(g: &mut Gpu, (cx, cy): (f32, f32), tint: impl Fn(usize) -> Option<Color>) -> Result<()> {
+    const PAINT: (Color, Color) = ((0x93989e, 1.0), (0x5f6368, 1.0));
+    const DARK: Color = (0x0b0c0d, 1.0);
+    let at = |(x, y): (f32, f32), side: f32| (cx + x * side, cy + y);
+    let part = |x: f32, y: f32, w: f32, h: f32| rect(cx + x, cy + y, w, h);
+    let all = part(-35.0, -70.0, 70.0, 135.0);
+    let curve = |half: Half| -> Vec<(f32, f32)> {
+        let left = half.iter().rev().filter(|p| p.0 > 0.0).map(|p| (-p.0, p.1));
+        smooth(&smooth(&half.iter().copied().chain(left).collect::<Vec<_>>())).iter().map(|p| at((p.0 as f32, p.1 as f32), 1.0)).collect()
+    };
+    let (body, hood, tail) = (curve(BODY), curve(HOOD), curve(TAIL));
+    g.polygon(&curve(SPLITTER), all, DARK)?;
+    g.fill(part(-25.0, 56.0, 50.0, 9.0), 2.0, DARK)?;
+    for side in [-1.0, 1.0] {
+        for (x, y, w, h) in [(29.6, -41.0, 8.0, 24.0), (31.0, 36.0, 9.0, 27.0)] {
+            g.fill(part(x * side - w / 2.0, y - h / 2.0, w, h), 2.5, (0x050506, 1.0))?;
+        }
+        g.line(at((20.0, -29.0), side), at((31.0, -34.0), side), 1.6, DARK)?;
+        g.polygon(&MIRROR.map(|p| at(p, side)), all, (0x84898f, 1.0))?;
+    }
+    g.polygon(&body, all, PAINT)?;
+    for (first, y, h) in [(0, -72.0, 43.0), (3, -29.0, 47.0), (6, 18.0, 46.0)] {
+        for (zone, x) in [(first, -36.0), (first + 2, 12.5)] {
+            if let Some(c) = tint(zone) {
+                g.clip(part(x, y, 23.5, h), |g| g.polygon(&body, all, c))?;
+            }
+        }
+    }
+    // O capô e a tampa do motor levam junto o meio do para-choque.
+    for (zone, lid, y) in [(1, &hood, -72.0), (7, &tail, 54.0)] {
+        let paint = tint(zone).map_or(PAINT, |c| (c, c));
+        g.clip(part(-12.5, y, 25.0, 12.0), |g| g.polygon(&body, all, paint))?;
+        g.polygon(lid, all, paint)?;
+        g.lines(lid, true, &[(1.0, (0x0e0f10, 0.75))])?;
+    }
+    for side in [-1.0, 1.0] {
+        for (lines, width, c) in [(&SEAMS[..], 1.0, (0x0e0f10, 0.75)), (&VENTS[..], 1.5, (0x0b0c0d, 0.8))] {
+            for (a, b) in lines {
+                g.line(at(*a, side), at(*b, side), width, c)?;
+            }
+        }
+        g.polygon(&LAMP.map(|p| at(p, side)), all, (0xf5f6f6, 0.9))?;
+    }
+    g.lines(&body, true, &[(4.0, (0, 0.18)), (1.0, (0xffffff, 0.3))])?; // a lataria cai para os lados, e a luz pega na borda
+    for hole in [DUCT, ENGINE] {
+        let hole = curve(hole);
+        g.polygon(&hole, all, DARK)?;
+        g.lines(&hole, true, &[(0.8, (0xffffff, 0.22))])?;
+    }
+    g.polygon(&curve(GLASS), part(0.0, -40.0, 0.0, 60.0), ((0x2a2f34, 1.0), (0x0c0d0f, 1.0)))?;
+    for side in [-1.0, 1.0] {
+        for (a, b) in [((13.4, -11.0), (18.4, -28.0)), ((16.4, 1.0), (22.0, 1.5))] {
+            g.line(at(a, side), at(b, side), 1.8, (0x7b8086, 1.0))?; // colunas
+        }
+    }
+    g.polygon(&curve(ROOF), part(0.0, -14.0, 0.0, 38.0), ((0x9ea3a9, 1.0), (0x767b81, 1.0)))?;
+    for side in [-1.0, 1.0] {
+        g.line(at((9.0, 53.0), side), at((9.0, 65.0), side), 2.2, DARK)?; // apoios da asa
+        g.fill(part(30.6 * side - 1.2, 59.5, 2.4, 13.0), 1.0, (0x8d9298, 1.0))?;
+    }
+    g.fill(part(-30.0, 63.0, 60.0, 7.5), 1.0, ((0x7b8086, 1.0), (0x3f4347, 1.0)))?; // asa
+    g.fill(part(-30.0, 68.6, 60.0, 1.2), 0.5, (0x0b0c0d, 0.7))
 }
 
 #[cfg(test)]
@@ -739,7 +908,7 @@ mod tests {
                     hud.map.shape = if n == 3 { vec![] } else { shape.clone() };
                     let mut result = Ok(());
                     (gpu.side, gpu.no_fuel) = ([-1.0, 0.0, 1.0][round % 3], round % 5 == 0);
-                    gpu.frame(false, |g| result = BLOCKS.iter().try_for_each(|b| (b.still)(g, hud).and_then(|_| (b.live)(g, hud))).and_then(|_| crate::paint_editor(g, (400.0, 400.0), (0.0, 0.0), round % (BLOCKS.len() + 2), &layout, (round % 4 > 0).then_some(&*s)))).unwrap();
+                    gpu.frame(false, |g| result = BLOCKS.iter().try_for_each(|b| (b.still)(g, hud).and_then(|_| (b.live)(g, hud))).and_then(|_| crate::paint_editor(g, (400.0, 400.0), (0.0, 0.0), round % (BLOCKS.len() + 2), &layout, (round % 4 > 0).then_some(&*s), (round % 3 == 0).then_some(round % 4)))).unwrap();
                     result.unwrap();
                     // da próxima vez, outra página do Settings e outro valor em cada opção
                     round += 1;

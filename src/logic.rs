@@ -56,6 +56,8 @@ pub struct Frame {
     pub north: f64,    // para onde aponta: 0 = norte, cresce no sentido horário
     pub incidents: i32,
     pub warnings: u32,
+    pub stop: Stop,
+    pub repair: f64, // segundos que faltam do conserto no box
     pub track_temp: f64,
     pub air_temp: f64,
     pub wetness: i32, // 0 = não informado, 1 = seca, 7 = encharcada
@@ -68,6 +70,14 @@ pub struct Frame {
     pub dist_behind: f64,
     pub lights: Rpm,
     pub cars: Vec<CarFrame>,
+}
+
+/// O que está marcado para o próximo pit stop.
+#[derive(Clone, Copy, Default)]
+pub struct Stop {
+    pub flags: u32, // ver pit.rs
+    pub fuel: f64,  // litros a colocar
+    pub fast: i32,  // reparos rápidos que sobram; 255 = sem limite
 }
 
 #[derive(Clone, Copy, Default)]

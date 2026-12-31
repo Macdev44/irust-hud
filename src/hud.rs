@@ -1,7 +1,8 @@
 //! Junta os cálculos no que a tela mostra.
-use crate::{demo, lang, logic::*, options, replay::Replay, track::{self, Track}};
+use crate::{damage::Damage, demo, lang, logic::*, options, pit, replay::Replay, track::{self, Track}};
 use std::{collections::VecDeque, path::PathBuf};
 
+const MENU_S: f64 = 8.0; // quanto a lista do pit fica aberta depois da última tecla
 pub const TRACE: usize = 170 * 3; // quadros guardados para o gráfico dos pedais
 
 #[derive(Default)]
@@ -29,6 +30,10 @@ pub struct Hud {
     pub incident_limit: i32,
     pub pit_limit: f64,
     pub box_m: f64, // metros até a minha vaga; negativo = já passou
+    pub entry: Option<(f64, bool)>, // metros até o limite do pit, e se o lugar dele é certo
+    pub row: usize, // linha escolhida na lista do pit
+    menu_until: f64,
+    pub damage: Damage,
     // algumas vezes por segundo
     pub kind: &'static str, // para as opções: "practice", "qualify", "race" ou nada, se o jogo não disse
     pub title: String,
@@ -61,8 +66,34 @@ impl Hud {
         !self.frame.replay || match id {
             "radar" | "fuel" => false,
             "delta" => self.delta.is_some(),
+            "damage" => self.damage.any(), // também não vem se o carro precisa de reparo: "sem danos" poderia ser mentira
             _ => true,
         }
+    }
+
+    /// Metros até o limite do pit, quando já estou perto o bastante para mostrar.
+    pub fn near_pit(&self) -> Option<(f64, bool)> {
+        self.entry.filter(|(m, _)| !self.frame.on_pit && *m < options::get("pit.near") as f64)
+    }
+
+    /// Se a lista do pit stop está na tela.
+    pub fn menu(&self) -> bool {
+        let asked = (self.frame.time..=self.frame.time + MENU_S).contains(&self.menu_until);
+        options::on("pit.menu") && !self.frame.replay && (self.preview || self.frame.on_pit || self.near_pit().is_some() || asked)
+    }
+
+    /// Uma tecla da lista do pit: 0 sobe, 1 desce, 2 menos, 3 mais. Fechada, a primeira só abre. Devolve o que mandar ao jogo.
+    pub fn menu_key(&mut self, key: usize) -> Vec<(u32, u32)> {
+        let open = self.menu();
+        self.menu_until = self.frame.time + MENU_S;
+        let n = pit::ROWS.len();
+        match key {
+            _ if !open || self.frame.replay => return vec![],
+            0 => self.row = (self.row + n - 1) % n,
+            1 => self.row = (self.row + 1) % n,
+            _ => return pit::change(self.row, key == 3, &self.frame.stop),
+        }
+        vec![]
     }
 
     pub fn update(&mut self, mut t: Frame, s: &Session) {
@@ -84,6 +115,11 @@ impl Hud {
         if self.map.update(&t, s) && !t.replay && let Some(dir) = &self.maps {
             self.map.save(&track::file(dir, s));
         }
+        if self.map.learn_entry(&self.frame, &t) && !t.replay && let Some(dir) = &self.maps {
+            self.map.save_entry(dir, s);
+        }
+        self.entry = self.map.entry().map(|(at, sure)| ((at - t.pct).rem_euclid(1.0) * s.track_len, sure));
+        self.damage.update(&t, s.track_len);
         self.dots = dots(&t, s);
         self.box_m = wrap(s.box_pct - t.pct) * s.track_len;
         self.shift = Some(shift(&t, s));
@@ -234,6 +270,29 @@ mod tests {
         assert_eq!((hud.kind, hud.standings[0].pos), ("race", 1));
         assert!((hud.fuel_use.per_lap().unwrap() - 1.1).abs() < 0.02 && hud.fuel_margin.unwrap() > 0.0);
         assert_eq!((hud.title.as_str(), hud.progress.as_str()), ("Race", "Lap 12/15"));
+    }
+
+    #[test]
+    fn a_lista_do_pit_abre_perto_do_box_ou_com_uma_tecla() {
+        let s = demo::session();
+        let mut hud = Hud::default();
+        let at = |time, pct, on_pit| Frame { time, pct, on_pit, stop: Stop::default(), ..demo::frame(demo::START) };
+        hud.update(at(100.0, 0.3, false), &s);
+        assert!(!hud.menu(), "longe do box");
+        assert!(hud.menu_key(3).is_empty() && hud.menu(), "a primeira tecla só abre");
+        assert_eq!((hud.menu_key(3), hud.row), (vec![(2, 1)], 0));
+        assert!(hud.menu_key(0).is_empty() && hud.row == 3, "de cima, dá a volta");
+        hud.update(at(108.5, 0.3, false), &s);
+        assert!(!hud.menu(), "fecha sozinha");
+        hud.update(at(109.0, 0.3, true), &s);
+        assert!(hud.menu(), "no box fica aberta");
+        let entry = hud.map.entry().unwrap().0;
+        hud.update(at(110.0, entry - 400.0 / s.track_len, false), &s);
+        assert!(hud.menu() && hud.near_pit().is_some_and(|(m, _)| (m - 400.0).abs() < 1.0));
+        hud.update(at(111.0, entry - 600.0 / s.track_len, false), &s);
+        assert!(hud.near_pit().is_none());
+        hud.update(Frame { replay: true, ..at(112.0, 0.3, true) }, &s);
+        assert!(!hud.menu() && hud.menu_key(3).is_empty(), "replay não manda nada");
     }
 
     #[test]
